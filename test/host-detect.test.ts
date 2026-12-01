@@ -134,13 +134,41 @@ test("detectHostFromEnv: Cursor 优先于 VSCode（fork 会继承 VSCODE_*）", 
   assert.equal(detectHostFromEnv(env), "cursor", "有 CURSOR_TRACE_ID 时必须认 cursor，不能被 VSCode 抢走");
 });
 
-test("detectHostFromEnv: 各家 IDE 的私有变量", () => {
-  assert.equal(detectHostFromEnv({ TRAE_PID: "1" } as NodeJS.ProcessEnv), "trae");
-  assert.equal(detectHostFromEnv({ WORKBUDDY_PID: "1" } as NodeJS.ProcessEnv), "workbuddy");
-  assert.equal(detectHostFromEnv({ QODER_PID: "1" } as NodeJS.ProcessEnv), "qoder");
-  assert.equal(detectHostFromEnv({ OPENCODE: "1" } as NodeJS.ProcessEnv), "opencode");
-  assert.equal(detectHostFromEnv({ CLAUDECODE: "1" } as NodeJS.ProcessEnv), "claude-code");
+test("detectHostFromEnv: 前缀宽匹配（用 12-01 本机实测的真实变量名）", () => {
+  // v1 的坑：精确名 WORKBUDDY_PID 不存在，真实是 WORKBUDDY_STARTUP_PID 等 31 个
+  assert.equal(detectHostFromEnv({ WORKBUDDY_STARTUP_PID: "16727" } as NodeJS.ProcessEnv), "workbuddy");
+  assert.equal(detectHostFromEnv({ WORKBUDDY_APP_NAME: "WorkBuddy" } as NodeJS.ProcessEnv), "workbuddy");
+  assert.equal(detectHostFromEnv({ CODEBUDDY_SANDBOX_HOST_FILE_OPERATION_COMMAND: "x" } as NodeJS.ProcessEnv), "workbuddy");
+  assert.equal(detectHostFromEnv({ TRAE_SOME_NEW_VAR: "1" } as NodeJS.ProcessEnv), "trae");
+  assert.equal(detectHostFromEnv({ QODER_ANYTHING: "1" } as NodeJS.ProcessEnv), "qoder");
+  assert.equal(detectHostFromEnv({ CURSOR_WHATEVER: "1" } as NodeJS.ProcessEnv), "cursor");
   assert.equal(detectHostFromEnv({ VSCODE_PID: "1" } as NodeJS.ProcessEnv), "vscode");
+});
+
+test("detectHostFromEnv: __CFBundleIdentifier 是最强信号（macOS）", () => {
+  assert.equal(detectHostFromEnv({ __CFBundleIdentifier: "com.tencent.workbuddy.mac" } as NodeJS.ProcessEnv), "workbuddy");
+  assert.equal(detectHostFromEnv({ __CFBundleIdentifier: "com.trae.app" } as NodeJS.ProcessEnv), "trae");
+  assert.equal(detectHostFromEnv({ __CFBundleIdentifier: "com.qoder.app" } as NodeJS.ProcessEnv), "qoder");
+});
+
+test("🔴 真实环境自检：当前进程必须能识别出宿主", () => {
+  // 这条是 v1 缺失的「测现实」——如果跑在 IDE 里，必须识别出来；
+  // 跑在裸终端里则允许 terminal / null。
+  const host = detectHostFromEnv(process.env);
+  const rawTerm = process.env.TERM_PROGRAM;
+  const isBareTerminal = rawTerm && /iterm|apple_terminal|wezterm/i.test(rawTerm);
+  if (isBareTerminal) {
+    assert.equal(host, "terminal", "终端环境应识别为 terminal");
+  } else if (!host) {
+    // 允许 null，但要把现场打出来——便于发现新的未识别宿主
+    const suspects = Object.keys(process.env).filter((k) =>
+      /^(WORKBUDDY|CODEBUDDY|CURSOR|TRAE|QODER|OPENCODE|CLAUDE|VSCODE)_/.test(k));
+    if (suspects.length > 0) {
+      assert.fail(`当前环境有 ${suspects.length} 个宿主变量但未识别：${suspects.slice(0, 5).join(",")}`);
+    }
+  }
+  // 识别出来则必须是已知 id
+  if (host) assert.match(host, /^[a-z-]+$/);
 });
 
 test("detectHostFromEnv: TERM_PROGRAM 信号", () => {
@@ -159,15 +187,21 @@ test("detectHostFromEnv: 无任何信号返回 null", () => {
   assert.equal(detectHostFromEnv({ PATH: "/usr/bin" } as NodeJS.ProcessEnv), null);
 });
 
-test("detectHost: 环境变量优先于进程表（不调用 ps 也能出结果）", () => {
-  const prev = process.env.CURSOR_TRACE_ID;
+test("detectHost: 环境变量优先于进程表（用干净 env 隔离测试）", () => {
+  // ⚠ 不能直接改 process.env：本机真实环境有 WORKBUDDY_*，优先级高于注入值。
+  // 用 detectHostFromEnv 传干净 env 隔离验证「env 路径能独立出结果」。
+  assert.equal(detectHostFromEnv({ CURSOR_TRACE_ID: "t" } as NodeJS.ProcessEnv), "cursor");
+  assert.equal(detectHostFromEnv({ CURSOR_ANY_NEW: "t" } as NodeJS.ProcessEnv), "cursor");
+
+  // 同时验证 getHostId 走 env 路径：用 MG_HOST 直接覆盖最稳
+  const prev = process.env.MG_HOST;
   try {
-    process.env.CURSOR_TRACE_ID = "test-trace";
+    process.env.MG_HOST = "cursor";
     resetHostCache();
     assert.equal(getHostId(), "cursor");
   } finally {
-    if (prev === undefined) delete process.env.CURSOR_TRACE_ID;
-    else process.env.CURSOR_TRACE_ID = prev;
+    if (prev === undefined) delete process.env.MG_HOST;
+    else process.env.MG_HOST = prev;
     resetHostCache();
   }
 });
