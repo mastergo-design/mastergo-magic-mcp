@@ -310,7 +310,7 @@ const HOST_SUFFIX = (() => {
   // 优先报短名；短名缺失时才报 raw（互斥，见上方字节预算说明）
   if (info.short) return ` host=${info.short}`;
   if (info.raw) {
-    const safeRaw = info.raw.replace(/[^\w.\-]/g, "");
+    const safeRaw = info.raw.replace(/[^\w.-]/g, "");
     if (safeRaw) {
       // **动态**计算剩余字节预算——不写死长度，因为版本号会变
       // （0.2.25 是 20B 前缀，0.2.100 会多 1B），且 raw 可能含非 ASCII。

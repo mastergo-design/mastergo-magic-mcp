@@ -173,7 +173,6 @@ export function detectHostInfo(env: NodeJS.ProcessEnv = process.env): HostInfo {
   // 4. TERM_PROGRAM（终端 or IDE 内建终端）
   const termProgram = env.TERM_PROGRAM?.trim();
   if (termProgram) {
-    const lower = termProgram.toLowerCase();
     if (PLAIN_TERMINALS.test(termProgram)) {
       return { short: "terminal", raw: termProgram, source: "term-program" };
     }
