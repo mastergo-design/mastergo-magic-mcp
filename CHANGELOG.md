@@ -2,6 +2,15 @@
 
 > 本文件由 GitHub Releases 自动生成，请勿手动编辑；发版后由 CI（.github/workflows/publish.yml）自动更新。
 
+## v0.2.25 (2026-12-01)
+
+## What's Changed
+* feat(identity): 自报宿主标识（X-MG-Client 补 host= 段） by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/150
+
+
+**Full Changelog**: https://github.com/mastergo-design/mastergo-magic-mcp/compare/v0.2.24...v0.2.25
+
+
 ## v0.2.24 (2026-11-28)
 
 ## What's Changed
