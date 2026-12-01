@@ -261,26 +261,71 @@ let _commonHeaderCache: Record<string, string> | null = null;
  */
 // 与 src/index.ts 的 McpServer version 同源（esbuild resolveJsonModule 打包）。
 import packageJson from "../../package.json";
-import { getHostId } from "./host-detect";
+import { getHostInfo } from "./host-detect";
 const CLIENT_SELF_ID = {
   name: "magic-mcp-cli",
   version: packageJson.version ?? "unknown",
 } as const;
 
 /**
- * 宿主标识（谁启动了本 CLI：trae / cursor / claude-code / workbuddy ...）。
+ * 宿主标识（谁启动了本 CLI）。
  *
- * 价值：CLI 以 stdio MCP server 被各种 IDE 拉起时，UA 只显示 magic-mcp-cli，
- * 服务端分不清用户实际在哪个 IDE 里用。补 host 段后可按宿主统计
- * （见 host-detect.ts 的完整说明）。
+ * ## 双字段设计：`host=` + `hostRaw=`
  *
- * 格式约定：**追加在 X-MG-Client 尾部**，形如 `magic-mcp-cli/0.2.24 host=trae`。
- * ⚠ 绝不能改到 `/` 之前——服务端 `X-MG-Client`.split('/')[1] 取版本号，
- * 主机名塞进 name 段会污染版本统计。
+ * - **`host=<短名>`**：已知平台的可读短名（`vscode` / `trae` / `workbuddy`），
+ *   服务端可直接按它聚合统计；
+ * - **`hostRaw=<原始值>`**：原始标识（macOS bundle id / 命中的环境变量前缀 /
+ *   TERM_PROGRAM）。**未知平台靠它兜底**——日志里出现新的 raw 值时，
+ *   事后在服务端起短名即可，**不需要再发一版 CLI**。
+ *
+ * 为什么需要 raw：2026-12-01 教训——早期只报短名，遇到未知平台（如未来的
+ * Trae CN）只能返回 null，必须改代码 + 发版 + 等用户升级才能统计到。
+ * 加 raw 后，新平台自动出现在日志里（形如 `hostRaw=com.bytedance.trae.cn`），
+ * 你翻日志时就能发现「有新平台来了」。
+ *
+ * ## ⚠ 字节预算（硬约束）
+ *
+ * 服务端对 `X-MG-Client` 截断到 **64 字节**（`MAX_SELF_REPORT_BYTES`）。
+ * 前缀 `magic-mcp-cli/0.2.25` 已占约 21 字节，剩余约 43 字节要装两个字段。
+ * 实测 `host=workbuddy hostRaw=com.tencent.workbuddy.mac` 会撑到 69 字节 →
+ * **raw 被截断成半截值，比不报更糟**（截断后的 bundle id 无法回溯）。
+ *
+ * 因此：**raw 只在「短名缺失」时才报**（短名已知时 raw 只是冗余信息，
+ * 而未知平台恰恰是短名为 null 的情况——正好是 raw 唯一真正有用的场景）。
+ * 两者互斥，字节预算始终够用。
+ *
+ * 格式（追加在 X-MG-Client 尾部）：
+ * ```
+ * X-MG-Client: magic-mcp-cli/0.2.26 host=vscode                     ← 已知平台
+ * X-MG-Client: magic-mcp-cli/0.2.26 hostRaw=com.byteDance.trae.cn    ← 未知平台
+ * ```
+ * ⚠ 绝不能改到 `/` 之前——服务端 `.split('/')[1]` 取版本号，主机名塞进 name 段
+ * 会污染版本统计。
  */
+/** 服务端对 X-MG-Client 的截断阈值（与 request-source.ts 的 MAX_SELF_REPORT_BYTES 对齐）。 */
+const SELF_REPORT_MAX_BYTES = 64;
+
 const HOST_SUFFIX = (() => {
-  const host = getHostId();
-  return host ? ` host=${host}` : "";
+  const info = getHostInfo();
+  // 优先报短名；短名缺失时才报 raw（互斥，见上方字节预算说明）
+  if (info.short) return ` host=${info.short}`;
+  if (info.raw) {
+    const safeRaw = info.raw.replace(/[^\w.-]/g, "");
+    if (safeRaw) {
+      // **动态**计算剩余字节预算——不写死长度，因为版本号会变
+      // （0.2.25 是 20B 前缀，0.2.100 会多 1B），且 raw 可能含非 ASCII。
+      const prefix = `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} hostRaw=`;
+      const budget = SELF_REPORT_MAX_BYTES - Buffer.byteLength(prefix, "utf8");
+      if (budget <= 0) return "";
+      // 按**字节**截断（slice 是字符，非 ASCII 会超）
+      let trimmed = safeRaw;
+      while (trimmed.length > 0 && Buffer.byteLength(trimmed, "utf8") > budget) {
+        trimmed = trimmed.slice(0, -1);
+      }
+      return trimmed ? ` hostRaw=${trimmed}` : "";
+    }
+  }
+  return "";
 })();
 
 // 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
