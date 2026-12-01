@@ -261,10 +261,27 @@ let _commonHeaderCache: Record<string, string> | null = null;
  */
 // 与 src/index.ts 的 McpServer version 同源（esbuild resolveJsonModule 打包）。
 import packageJson from "../../package.json";
+import { getHostId } from "./host-detect";
 const CLIENT_SELF_ID = {
   name: "magic-mcp-cli",
   version: packageJson.version ?? "unknown",
 } as const;
+
+/**
+ * 宿主标识（谁启动了本 CLI：trae / cursor / claude-code / workbuddy ...）。
+ *
+ * 价值：CLI 以 stdio MCP server 被各种 IDE 拉起时，UA 只显示 magic-mcp-cli，
+ * 服务端分不清用户实际在哪个 IDE 里用。补 host 段后可按宿主统计
+ * （见 host-detect.ts 的完整说明）。
+ *
+ * 格式约定：**追加在 X-MG-Client 尾部**，形如 `magic-mcp-cli/0.2.24 host=trae`。
+ * ⚠ 绝不能改到 `/` 之前——服务端 `X-MG-Client`.split('/')[1] 取版本号，
+ * 主机名塞进 name 段会污染版本统计。
+ */
+const HOST_SUFFIX = (() => {
+  const host = getHostId();
+  return host ? ` host=${host}` : "";
+})();
 
 // 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
 export const getCommonHeader = (): Record<string, string> => {
@@ -272,8 +289,8 @@ export const getCommonHeader = (): Record<string, string> => {
   _commonHeaderCache = {
     "Content-Type": "application/json",
     Accept: "application/json",
-    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}`,
-    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}`,
+    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}${HOST_SUFFIX}`,
+    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}${HOST_SUFFIX}`,
     "X-MG-UserAccessToken":
       process.env.MG_MCP_TOKEN || process.env.MASTERGO_API_TOKEN || parseToken(),
     ...getEffectiveHeaders(),
