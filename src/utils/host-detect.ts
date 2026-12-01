@@ -52,27 +52,55 @@ const KNOWN_HOSTS: ReadonlyArray<{ match: RegExp; id: string }> = [
  * 为什么环境变量更好：
  * 1. **无权限要求**——`ps` 在部分企业环境/沙箱/杀软下被禁（本机实测 EPERM），
  *    环境变量是进程继承的，永远可读；
- * 2. **更精确**——IDE 会设置自己的私有变量（如 `CURSOR_TRACE_ID`），
- *    比进程名可靠（进程名可能是 `Electron`、`node`）；
+ * 2. **更精确**——IDE 会设置自己的私有变量组，比进程名可靠
+ *    （进程名可能只是 `Electron`、`node`）；
  * 3. **零开销**——不需要 fork 子进程。
  *
- * 顺序即优先级：越具体的信号放越前（`CURSOR_TRACE_ID` 比通用 `VSCODE_*` 优先，
- * 因为 Cursor fork 自 VSCode，会继承 VSCode 的变量）。
+ * ## ⚠ 信号必须按「前缀宽匹配」，不要写精确变量名
+ *
+ * 2026-12-01 教训：v1 用精确名（`WORKBUDDY_PID`）全部未命中——真实环境是
+ * `WORKBUDDY_STARTUP_PID` / `WORKBUDDY_APP_NAME` / …共 31 个 `WORKBUDDY_*`。
+ * 精确名是猜的，前缀匹配才是对的：新增变量也自动命中。
+ *
+ * 本机实测（macOS + WorkBuddy）可用信号：
+ * ```
+ * __CFBundleIdentifier = com.tencent.workbuddy.mac   ← 最可靠
+ * WORKBUDDY_APP_NAME / WORKBUDDY_PRODUCT_NAME = WorkBuddy
+ * WORKBUDDY_* 31 个 / CODEBUDDY_* 87 个
+ * ```
+ *
+ * 顺序即优先级：越具体越前（Cursor fork 自 VSCode 会继承 `VSCODE_*`，必须先判）。
  */
 const ENV_SIGNALS: ReadonlyArray<{ id: string; test: (env: NodeJS.ProcessEnv) => boolean }> = [
-  // Cursor 会同时设 VSCODE_*（fork 自 VSCode），必须先判
-  { id: "cursor", test: (e) => !!e.CURSOR_TRACE_ID || /cursor/i.test(e.TERM_PROGRAM ?? "") },
-  { id: "trae", test: (e) => /trae/i.test(e.TERM_PROGRAM ?? "") || !!e.TRAE_ENV || !!e.TRAE_PID },
-  { id: "workbuddy", test: (e) => /workbuddy|work buddy/i.test(e.TERM_PROGRAM ?? "") || !!e.WORKBUDDY_PID },
-  { id: "qoder", test: (e) => /qoder/i.test(e.TERM_PROGRAM ?? "") || !!e.QODER_PID },
-  { id: "opencode", test: (e) => !!e.OPENCODE || /opencode/i.test(e.TERM_PROGRAM ?? "") },
+  // ── macOS：应用 bundle id 是最强信号（非 Electron 也能识别）──
+  { id: "workbuddy", test: (e) => /workbuddy/i.test(e.__CFBundleIdentifier ?? "") },
+  { id: "cursor", test: (e) => /cursor/i.test(e.__CFBundleIdentifier ?? "") },
+  { id: "trae", test: (e) => /trae/i.test(e.__CFBundleIdentifier ?? "") },
+  { id: "qoder", test: (e) => /qoder/i.test(e.__CFBundleIdentifier ?? "") },
+  { id: "windsurf", test: (e) => /windsurf/i.test(e.__CFBundleIdentifier ?? "") },
+
+  // ── 前缀宽匹配：宿主注入的整组变量，命中任意一个即成立 ──
+  { id: "cursor", test: (e) => hasPrefix(e, /^CURSOR_/) || /cursor/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "trae", test: (e) => hasPrefix(e, /^TRAE_/) || /trae/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "workbuddy", test: (e) => hasPrefix(e, /^WORKBUDDY_/) || hasPrefix(e, /^CODEBUDDY_/) || /workbuddy/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "qoder", test: (e) => hasPrefix(e, /^QODER_/) || /qoder/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "opencode", test: (e) => hasPrefix(e, /^OPENCODE_/) || !!e.OPENCODE || /opencode/i.test(e.TERM_PROGRAM ?? "") },
   // Claude Code CLI（不是 IDE，但同样通过 stdio 拉起 MCP server）
-  { id: "claude-code", test: (e) => !!e.CLAUDECODE || !!e.CLAUDE_CODE_ENTRYPOINT },
-  { id: "codex", test: (e) => /codex/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "claude-code", test: (e) => !!e.CLAUDECODE || hasPrefix(e, /^CLAUDE_/) },
+  { id: "codex", test: (e) => hasPrefix(e, /^CODEX_/) || /codex/i.test(e.TERM_PROGRAM ?? "") },
   { id: "windsurf", test: (e) => /windsurf/i.test(e.TERM_PROGRAM ?? "") },
+  { id: "lingma", test: (e) => hasPrefix(e, /^(LINGMA_|TONGYI_)/) },
   // 通用 VSCode 系放最后（Cursor/Windsurf 等都继承它的变量）
   { id: "vscode", test: (e) => !!(e.VSCODE_PID || e.VSCODE_IPC_HOOK_CLI) || /^vscode$/i.test(e.TERM_PROGRAM ?? "") },
 ];
+
+/** 环境变量里是否存在以给定前缀开头的键。 */
+function hasPrefix(env: NodeJS.ProcessEnv, prefix: RegExp): boolean {
+  for (const key of Object.keys(env)) {
+    if (prefix.test(key)) return true;
+  }
+  return false;
+}
 
 /** 纯终端程序（TERM_PROGRAM 值）——命中说明用户在终端里直跑 CLI，不是 IDE 内建终端。 */
 const PLAIN_TERMINALS =
