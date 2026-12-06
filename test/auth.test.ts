@@ -194,7 +194,9 @@ test("F17 =oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
   assert.equal(resolveAccessToken(BASE), null);
 });
 
-test("F17 auto：凭证文件优先于 PAT；过期凭证回落 PAT", () => {
+// 锁定产品定稿（2026-12-06）：auto 下凭证文件优先，显式 MG_MCP_TOKEN 不覆盖。
+// 改成 env 优先会让 --login 被残留 env 静默盖掉（F17 的原始困惑）。
+test("F17 auto：凭证文件优先于 PAT（显式 env 不覆盖）；过期凭证回落 PAT", () => {
   saveCredential(BASE, makeCred());
   process.env.MG_MCP_TOKEN = "mg_pat_token";
   const resolved = resolveAccessToken(BASE);

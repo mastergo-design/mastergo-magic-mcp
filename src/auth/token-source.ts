@@ -65,7 +65,11 @@ export function resolveAccessToken(baseUrl: string): ResolvedToken | null {
   if (mode === "pat") {
     return pat ? { token: pat, source: "pat" } : null;
   }
-  // auto：凭证文件优先，回落 PAT（过期凭证自动让位给 PAT）
+  // auto：**凭证文件优先**，回落 PAT（过期凭证自动让位给 PAT）。
+  // ⚠ 这是产品 2026-12-06 定稿的优先级，不要改成「显式 env 覆盖凭证」：
+  // 那样 --login 会被残留的 MG_MCP_TOKEN 悄悄盖掉，正是 F17 要解决的「登录了没生效」。
+  // 需要强制 PAT 时用 MASTERGO_MCP_AUTH=pat（唯一硬回退开关）。
+  // PAT 本身是过渡形态，P3 随 OAuth 覆盖率提升退役。
   if (cred && !isExpired(cred)) return { token: cred.accessToken, source: "oauth_device", cred };
   if (pat) return { token: pat, source: "pat" };
   return null;
