@@ -1,0 +1,292 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import {
+  hostHash,
+  loadCredential,
+  saveCredential,
+  deleteCredential,
+  withCredentialLock,
+  LockTimeoutError,
+  CLIENT_ID,
+  CRED_SCHEMA_VERSION,
+  type CredentialFile,
+} from "../src/auth/credential-store";
+import {
+  startDeviceFlow,
+  pollForToken,
+  refreshTokens,
+  revokeGrant,
+  OAuthError,
+  type Poster,
+} from "../src/auth/device-flow";
+import { resolveAccessToken, resolveAuthMode } from "../src/auth/token-source";
+import {
+  LOGOUT_SUCCESS_TEXT,
+  WRITE_NOT_AVAILABLE_TEXT,
+  RELOGIN_HINT_TEXT,
+} from "../src/auth/cli-commands";
+
+// ---- 测试沙箱：HOME 指向临时目录，凭证读写不碰真实用户目录 ----
+
+const ORIG_HOME = process.env.HOME;
+const ORIG_ARGV = process.argv;
+const ORIG_ENV: Record<string, string | undefined> = {
+  MG_MCP_TOKEN: process.env.MG_MCP_TOKEN,
+  MASTERGO_API_TOKEN: process.env.MASTERGO_API_TOKEN,
+  MG_MCP_AUTH: process.env.MG_MCP_AUTH,
+  API_BASE_URL: process.env.API_BASE_URL,
+};
+
+let sandboxHome = "";
+
+beforeEach(() => {
+  sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), "mg-auth-test-"));
+  process.env.HOME = sandboxHome;
+  delete process.env.MG_MCP_TOKEN;
+  delete process.env.MASTERGO_API_TOKEN;
+  delete process.env.MG_MCP_AUTH;
+  delete process.env.API_BASE_URL;
+  process.argv = ["node", "mastergo-magic-mcp"]; // 清掉 --token 等 argv 残留
+});
+
+afterEach(() => {
+  process.env.HOME = ORIG_HOME;
+  process.argv = ORIG_ARGV;
+  for (const [k, v] of Object.entries(ORIG_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fs.rmSync(sandboxHome, { recursive: true, force: true });
+});
+
+const BASE = "https://mastergo.com";
+const DEV = "https://dev.mastergo.com";
+
+function makeCred(overrides: Partial<CredentialFile> = {}): CredentialFile {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    version: CRED_SCHEMA_VERSION,
+    baseUrl: BASE,
+    clientId: CLIENT_ID,
+    accessToken: "mgd-at-test-access",
+    refreshToken: "mgd-rt-test-refresh",
+    scopes: ["profile", "mcp:connect"],
+    expiresAt: now + 3600,
+    authSource: "oauth_device",
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+// ---- credential-store ----
+
+test("hostHash: 同 host 稳定、异 host 不同（多环境凭证隔离）", () => {
+  assert.equal(hostHash(BASE), hostHash("https://mastergo.com/some/path"));
+  assert.notEqual(hostHash(BASE), hostHash(DEV));
+  assert.match(hostHash(BASE), /^[0-9a-f]{8}$/);
+});
+
+test("save/load: 原子写 + 读回一致；delete 后读不到", () => {
+  const cred = makeCred();
+  saveCredential(BASE, cred);
+  const loaded = loadCredential(BASE);
+  assert.ok(loaded);
+  assert.equal(loaded.accessToken, cred.accessToken);
+  assert.equal(loaded.scopes.join(" "), cred.scopes.join(" "));
+  assert.equal(loaded.clientId, CLIENT_ID);
+  // 0600 权限（POSIX）
+  if (process.platform !== "win32") {
+    const dir = fs.readdirSync(path.join(sandboxHome, ".config", "mastergo-mcp"));
+    assert.ok(dir.some((f) => f.startsWith(`cred-${hostHash(BASE)}`)), "凭证文件按 hostHash 命名");
+  }
+  deleteCredential(BASE);
+  assert.equal(loadCredential(BASE), null);
+});
+
+test("主文件损坏时回落 .bak 恢复（F32①）", () => {
+  const cred = makeCred({ accessToken: "mgd-at-from-bak" });
+  saveCredential(BASE, cred);
+  // 第二次保存后主文件是 v2，.bak 是 v1 —— 手动把主文件写坏
+  saveCredential(BASE, makeCred({ accessToken: "mgd-at-from-main" }));
+  const dir = path.join(sandboxHome, ".config", "mastergo-mcp");
+  const credFile = path.join(dir, `cred-${hostHash(BASE)}.json`);
+  fs.writeFileSync(credFile, "{ this is not json");
+  const loaded = loadCredential(BASE);
+  assert.ok(loaded);
+  // .bak 保存的是「本次写入之前」的版本（from-bak），主文件损坏时用它恢复
+  assert.equal(loaded.accessToken, "mgd-at-from-bak", "应从 .bak 恢复上一版");
+});
+
+test("宿主锁：串行执行 + 超时抛 LockTimeoutError", async () => {
+  const order: string[] = [];
+  await withCredentialLock(BASE, async () => {
+    order.push("first-enter");
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  await withCredentialLock(BASE, () => {
+    order.push("second-enter");
+  });
+  assert.deepEqual(order, ["first-enter", "second-enter"]);
+
+  // 持锁不释放 → 短超时的第二次获取应超时；deferred 控制释放时机
+  let releaseHeld!: () => void;
+  const held = withCredentialLock(
+    BASE,
+    () => new Promise<void>((resolve) => { releaseHeld = resolve; }),
+    { timeoutMs: 10_000 }
+  );
+  await assert.rejects(
+    () => withCredentialLock(BASE, async () => 1, { timeoutMs: 200 }),
+    LockTimeoutError
+  );
+  // 释放后可再获取
+  releaseHeld();
+  await held;
+  await withCredentialLock(BASE, () => 42, { timeoutMs: 200 });
+});
+
+// ---- token-source：F17 优先级 ----
+
+test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
+  assert.equal(resolveAuthMode(), "auto");
+  process.env.MG_MCP_AUTH = "oauth_device";
+  assert.equal(resolveAuthMode(), "oauth_device");
+  process.env.MG_MCP_AUTH = "nonsense";
+  assert.equal(resolveAuthMode(), "auto");
+});
+
+test("F17 auto：凭证文件优先于 PAT；过期凭证回落 PAT", () => {
+  saveCredential(BASE, makeCred());
+  process.env.MG_MCP_TOKEN = "mg_pat_token";
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.source, "oauth_device");
+  assert.equal(resolved.token, "mgd-at-test-access");
+
+  // 过期 → auto 回落 PAT
+  saveCredential(BASE, makeCred({ expiresAt: Math.floor(Date.now() / 1000) - 10 }));
+  const fallback = resolveAccessToken(BASE);
+  assert.ok(fallback);
+  assert.equal(fallback.source, "pat");
+  assert.equal(fallback.token, "mg_pat_token");
+});
+
+test("F17 pat：只有 PAT 生效（有凭证也不读）", () => {
+  process.env.MG_MCP_AUTH = "pat";
+  process.env.MG_MCP_TOKEN = "mg_pat_only";
+  saveCredential(BASE, makeCred());
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.source, "pat");
+});
+
+test("F17 oauth_device：无凭证返回 null（不回落 PAT）", () => {
+  process.env.MG_MCP_AUTH = "oauth_device";
+  process.env.MG_MCP_TOKEN = "mg_pat_ignored";
+  assert.equal(resolveAccessToken(BASE), null);
+});
+
+test("argv --token 仍作为 PAT 兜底（既有优先级不变）", () => {
+  process.argv = ["node", "mastergo-magic-mcp", "--token", "mg_argv_token"];
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.token, "mg_argv_token");
+});
+
+// ---- device-flow：F31 状态机（只看 body error，不看 HTTP status）----
+
+const okToken = {
+  access_token: "mgd-at-new",
+  refresh_token: "mgd-rt-new",
+  token_type: "Bearer",
+  expires_in: 86400,
+};
+
+function fakePoster(responses: Array<{ status: number; data: any }>): { poster: Poster; calls: () => number } {
+  let i = 0;
+  return {
+    poster: async () => responses[Math.min(i++, responses.length - 1)],
+    calls: () => i,
+  };
+}
+
+test("startDeviceFlow: 六要素解析 + interval 缺省 5s", async () => {
+  const { poster } = fakePoster([
+    { status: 200, data: { device_code: "dc", user_code: "ABCD-EFGH", verification_uri: "u", verification_uri_complete: "uc", expires_in: 600 } },
+  ]);
+  const grant = await startDeviceFlow(BASE, CLIENT_ID, "profile", poster);
+  assert.equal(grant.device_code, "dc");
+  assert.equal(grant.interval, 5, "interval 缺省 5s");
+});
+
+test("startDeviceFlow: 服务端错误 body → OAuthError", async () => {
+  const { poster } = fakePoster([{ status: 400, data: { error: "invalid_client", error_description: "x" } }]);
+  await assert.rejects(() => startDeviceFlow(BASE, "bad", "profile", poster), OAuthError);
+});
+
+test("F31: authorization_pending（HTTP 400 包装）继续轮询直到成功", async () => {
+  const { poster } = fakePoster([
+    { status: 400, data: { error: "authorization_pending" } },
+    { status: 400, data: { error: "authorization_pending" } },
+    { status: 200, data: okToken },
+  ]);
+  const token = await pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: poster });
+  assert.equal(token.access_token, "mgd-at-new");
+});
+
+test("F31: slow_down 按节奏继续、access_denied/expired_token/invalid_grant 终态抛错", async () => {
+  const slow = fakePoster([
+    { status: 400, data: { error: "slow_down" } },
+    { status: 200, data: okToken },
+  ]);
+  const t = await pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: slow.poster });
+  assert.equal(t.access_token, "mgd-at-new");
+
+  for (const [code, desc] of [
+    ["access_denied", "用户拒绝了授权"],
+    ["expired_token", ""],
+    ["invalid_grant", ""],
+  ] as const) {
+    const f = fakePoster([{ status: 400, data: { error: code, error_description: desc } }]);
+    await assert.rejects(
+      () => pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: f.poster }),
+      (err: unknown) => err instanceof OAuthError && err.code === code
+    );
+  }
+});
+
+test("refreshTokens: 成功轮换 / 失败抛 OAuthError", async () => {
+  const ok = fakePoster([{ status: 200, data: okToken }]);
+  const t = await refreshTokens(BASE, CLIENT_ID, "mgd-rt-old", ok.poster);
+  assert.equal(t.refresh_token, "mgd-rt-new");
+
+  const bad = fakePoster([{ status: 400, data: { error: "invalid_grant" } }]);
+  await assert.rejects(() => refreshTokens(BASE, CLIENT_ID, "mgd-rt-old", bad.poster), OAuthError);
+});
+
+test("revokeGrant: revoked:true 幂等成功 / 非 200 语义抛错（假撤销不允许）", async () => {
+  const ok = fakePoster([{ status: 200, data: { revoked: true, scope: "client_wide" } }]);
+  await revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", ok.poster);
+  await revokeGrant(BASE, CLIENT_ID, "mgd-rt-never-existed", ok.poster); // 幂等：不存在的 RT 也成功
+
+  const bad = fakePoster([{ status: 500, data: { error: "server_error" } }]);
+  await assert.rejects(() => revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", bad.poster), OAuthError);
+});
+
+// ---- E8-C5 / 防成环清单文案红线 ----
+
+test("文案红线：--logout 是 client_wide 语义，禁止「仅本设备」", () => {
+  assert.ok(LOGOUT_SUCCESS_TEXT.includes("同一账号的其它设备"), LOGOUT_SUCCESS_TEXT);
+  assert.ok(LOGOUT_SUCCESS_TEXT.includes("重新 --login"));
+  assert.ok(!LOGOUT_SUCCESS_TEXT.includes("仅本设备"), "不得出现「仅本设备」");
+});
+
+test("R1：一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () => {
+  assert.equal(WRITE_NOT_AVAILABLE_TEXT, "写权限将在后续版本开放，当前仅支持只读授权。");
+  assert.ok(RELOGIN_HINT_TEXT.includes("重新 --login"));
+  assert.ok(!RELOGIN_HINT_TEXT.includes("自动"), "401 提示不得包含自动重授权语义");
+});

@@ -287,6 +287,39 @@ function parseFormat(): string | undefined {
   return undefined;
 }
 
+export type CliCommand = "login" | "logout" | "status";
+
+/**
+ * CLI 子命令识别（E8-C5）：argv 含 --login / --logout / --status 时进入命令路径
+ * （不启动 MCP server），否则走既有 MCP server 模式。首个命中即返回。
+ */
+export function getCliCommand(): CliCommand | undefined {
+  for (const arg of getArgs()) {
+    if (arg === "--login") return "login";
+    if (arg === "--logout") return "logout";
+    if (arg === "--status") return "status";
+  }
+  return undefined;
+}
+
+/** 布尔参数通用探测（--online / --with-write / --read-only / --yes 等）。 */
+export function hasFlag(flag: string): boolean {
+  return getArgs().includes(flag);
+}
+
+/**
+ * `--client-name`（F25）：仅用于 --status 展示与多环境凭证的肉眼区分。
+ * 注意：它**改不了**授权页的 ClientName——授权页显示的是服务端注册表里的名字。
+ */
+export function parseClientName(): string | undefined {
+  const args = getArgs();
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--client-name" && i + 1 < args.length) return args[i + 1];
+    if (args[i].startsWith("--client-name=")) return args[i].slice("--client-name=".length);
+  }
+  return undefined;
+}
+
 export function parserArgs(): {
   token: string;
   baseUrl: string;
