@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
 
 import {
   hostHash,
@@ -28,6 +30,7 @@ import {
   LOGOUT_SUCCESS_TEXT,
   WRITE_NOT_AVAILABLE_TEXT,
   RELOGIN_HINT_TEXT,
+  runStatus,
 } from "../src/auth/cli-commands";
 
 // ---- 测试沙箱：HOME 指向临时目录，凭证读写不碰真实用户目录 ----
@@ -289,4 +292,129 @@ test("R1：一期写能力拒绝文案 + 401 提示语（禁自动重授权）",
   assert.equal(WRITE_NOT_AVAILABLE_TEXT, "写权限将在后续版本开放，当前仅支持只读授权。");
   assert.ok(RELOGIN_HINT_TEXT.includes("重新 --login"));
   assert.ok(!RELOGIN_HINT_TEXT.includes("自动"), "401 提示不得包含自动重授权语义");
+});
+
+// ---- --status 的「实际生效来源」（F17）与本地文件的对账 ----
+//
+// 背景（本地构建验证时发现）：原实现 --status 只打印「本地凭证是什么」，
+// 不打印「实际会用哪张票」；--status --online 更是固定拿本地凭证去探活，
+// 于是 auto 模式下「OAuth 凭证过期 + PAT 可用」会误报「已失效」——
+// 而 MCP server 实际是通的。这几条用例锁住对账口径。
+
+async function captureStatus(online: boolean): Promise<{ code: number; out: string }> {
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(args.map((a) => String(a)).join(" "));
+  };
+  try {
+    const code = await runStatus(online);
+    return { code, out: lines.join("\n") };
+  } finally {
+    console.log = origLog;
+  }
+}
+
+test("--status：无凭证时显式说「实际生效来源：无」并给指引", async () => {
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：无/, out);
+  assert.match(out, /如需使用授权登录/);
+  assert.match(out, /本地凭证：无/);
+});
+
+test("--status：仅 PAT 时实际生效来源=PAT（auto 模式）", async () => {
+  process.env.MG_MCP_TOKEN = "pat-for-status-test";
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：PAT/);
+});
+
+test("--status：有效 OAuth 凭证时实际生效来源=oauth_device", async () => {
+  saveCredential(BASE, makeCred());
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：oauth_device/);
+});
+
+test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注 F17 回退（不得只说凭证已过期）", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  saveCredential(BASE, makeCred({ expiresAt: now - 3600 }));
+  process.env.MG_MCP_TOKEN = "pat-after-expiry";
+
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /（已过期）/, "本地凭证块仍要如实显示文件状态");
+  assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按 F17 回退）/, out);
+});
+
+test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
+  saveCredential(BASE, makeCred());
+  process.env.MG_MCP_AUTH = "pat";
+  process.env.MG_MCP_TOKEN = "pat-forced";
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /MASTERGO_MCP_AUTH：pat/);
+  assert.match(out, /实际生效来源：PAT$/m, "pat 模式下即便凭证有效也只认 PAT");
+});
+
+test("--status --online：探活必须用「生效中的票」，不能拿过期 OAuth 凭证下结论", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const seenAuth: string[] = [];
+  const server = http.createServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization || ""));
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ code: 401, msg: "unauthorized" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const local = `http://127.0.0.1:${port}`;
+
+  try {
+    // 本地凭证已过期，但 PAT 可用（auto 模式会回落 PAT）——这正是原实现误报的场景。
+    saveCredential(local, makeCred({ baseUrl: local, expiresAt: now - 3600 }));
+    process.env.MG_MCP_TOKEN = "pat-after-expiry";
+    process.argv = ["node", "mastergo-magic-mcp", `--url=${local}`];
+
+    const { code, out } = await captureStatus(true);
+
+    assert.deepEqual(seenAuth, ["Bearer pat-after-expiry"], "探活必须用 PAT，不能用过期 OAuth 凭证");
+    assert.equal(code, 1);
+    assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按 F17 回退）/, out);
+    assert.match(out, /在线校验：已失效（PAT）/, out);
+    assert.ok(!/已失效（oauth_device）/.test(out), "不得把过期凭证当生效凭证下失效结论");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("--status --online：生效凭证有效时输出「有效（来源）」并 exit 0", async () => {
+  const seenAuth: string[] = [];
+  const server = http.createServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization || ""));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ code: 0, data: { id: 1 } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const local = `http://127.0.0.1:${port}`;
+
+  try {
+    saveCredential(local, makeCred({ baseUrl: local, accessToken: "mgd-at-good" }));
+    process.argv = ["node", "mastergo-magic-mcp", `--url=${local}`];
+
+    const { code, out } = await captureStatus(true);
+
+    assert.deepEqual(seenAuth, ["Bearer mgd-at-good"]);
+    assert.equal(code, 0);
+    assert.match(out, /实际生效来源：oauth_device/);
+    assert.match(out, /在线校验：有效（oauth_device）/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

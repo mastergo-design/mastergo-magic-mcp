@@ -18,7 +18,7 @@ import {
   type CredentialFile,
 } from "./credential-store";
 import { startDeviceFlow, pollForToken, revokeGrant, OAuthError } from "./device-flow";
-import { resolveBaseUrl, resolveAuthMode, patToken, isExpired } from "./token-source";
+import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, patToken, isExpired } from "./token-source";
 import { parseClientName } from "../utils/args";
 
 /** E8-C5 定稿：--logout 成功文案（client_wide 语义）。 */
@@ -144,7 +144,14 @@ export async function runLogout(): Promise<number> {
 
 /**
  * 查看授权状态（--status / --status --online）。
- * --online 三态：有效 / 已失效（被踢或被撤销）/ 状态未知（网络/服务端故障）。
+ *
+ * 契约（E8-C5 / 改动清单 §4.7）：--status 要给出 scopes / 过期时间 / authSource /
+ * **实际生效来源（F17）**；--status --online 校验的是「真实有效性」——即**当前
+ * 实际会被发出去的那张票**，不是本地文件里躺着的票。
+ *
+ * 这两点是同一个问题的两面：auto 模式下本地 OAuth 凭证过期会回落 PAT，
+ * 若 --online 仍拿过期凭证去探，会报「已失效」而 MCP server 其实工作正常
+ * （用户被误导去重新登录，白折腾）。所以统一从 resolveAccessToken 取票。
  */
 export async function runStatus(online: boolean): Promise<number> {
   const baseUrl = resolveBaseUrl();
@@ -157,33 +164,50 @@ export async function runStatus(online: boolean): Promise<number> {
   console.log(`MASTERGO_MCP_AUTH：${mode}`);
   console.log(`PAT（MG_MCP_TOKEN/MASTERGO_API_TOKEN）：${patToken() ? "已配置" : "未配置"}`);
 
+  // 本地凭证块保持原样：诊断时要能看清「文件里是什么」与「实际用什么」的区别。
   if (!cred) {
     console.log("本地凭证：无（OAuth 未登录）");
+  } else {
+    const remaining = cred.expiresAt - nowUnix();
+    console.log(`本地凭证：oauth_device（clientId: ${cred.clientId}）`);
+    console.log(`scopes：${cred.scopes.join(" ")}`);
+    console.log(
+      `access token 有效期至：${formatUnix(cred.expiresAt)}${isExpired(cred) ? "（已过期）" : `（剩余 ${Math.max(Math.floor(remaining / 60), 0)} 分钟）`}`
+    );
+    console.log(`updatedAt：${cred.updatedAt}`);
+  }
+
+  // F17 实际生效来源：必须显式打印，不能让用户从上面几行自己推。
+  const resolved = resolveAccessToken(baseUrl);
+  if (!resolved) {
+    console.log("实际生效来源：无（没有可用凭证）");
     console.log("如需使用授权登录：npx @mastergo/magic-mcp --login");
     return 0;
   }
-
-  const remaining = cred.expiresAt - nowUnix();
-  console.log(`本地凭证：oauth_device（clientId: ${cred.clientId}）`);
-  console.log(`scopes：${cred.scopes.join(" ")}`);
-  console.log(
-    `access token 有效期至：${formatUnix(cred.expiresAt)}${isExpired(cred) ? "（已过期）" : `（剩余 ${Math.max(Math.floor(remaining / 60), 0)} 分钟）`}`
-  );
-  console.log(`updatedAt：${cred.updatedAt}`);
+  const sourceLabel = resolved.source === "pat" ? "PAT" : "oauth_device";
+  const fallbackNote =
+    resolved.source === "pat" && cred && isExpired(cred)
+      ? "（本地 OAuth 凭证已过期，按 F17 回退）"
+      : "";
+  console.log(`实际生效来源：${sourceLabel}${fallbackNote}`);
 
   if (!online) return 0;
 
-  // 本地文件可能已被撤销/被其它设备踢掉——真调一次验活（E8-C5）。
+  // 本地文件可能已被撤销/被其它设备踢掉——真调一次验活（E8-C5），用生效中的票。
   try {
     const resp = await axios.get(`${baseUrl}/api/v1/user`, {
-      headers: { Authorization: `Bearer ${cred.accessToken}` },
+      headers: { Authorization: `Bearer ${resolved.token}` },
       timeout: 15_000,
       validateStatus: () => true,
     });
     if (resp.status === 200) {
-      console.log("在线校验：有效");
+      console.log(`在线校验：有效（${sourceLabel}）`);
     } else if (resp.status === 401 || resp.status === 403) {
-      console.log(`在线校验：已失效（${RELOGIN_HINT_TEXT}）`);
+      const hint =
+        resolved.source === "pat"
+          ? "请在 MasterGo 个人设置 → 安全设置中更新令牌"
+          : RELOGIN_HINT_TEXT;
+      console.log(`在线校验：已失效（${sourceLabel}）——${hint}`);
       return 1;
     } else {
       console.log(`在线校验：状态未知（HTTP ${resp.status}）`);
