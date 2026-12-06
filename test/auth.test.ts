@@ -40,6 +40,7 @@ const ORIG_ARGV = process.argv;
 const ORIG_ENV: Record<string, string | undefined> = {
   MG_MCP_TOKEN: process.env.MG_MCP_TOKEN,
   MASTERGO_API_TOKEN: process.env.MASTERGO_API_TOKEN,
+  MASTERGO_MCP_AUTH: process.env.MASTERGO_MCP_AUTH,
   MG_MCP_AUTH: process.env.MG_MCP_AUTH,
   API_BASE_URL: process.env.API_BASE_URL,
 };
@@ -52,6 +53,7 @@ beforeEach(() => {
   delete process.env.MG_MCP_TOKEN;
   delete process.env.MASTERGO_API_TOKEN;
   delete process.env.MG_MCP_AUTH;
+  delete process.env.MASTERGO_MCP_AUTH;
   delete process.env.API_BASE_URL;
   process.argv = ["node", "mastergo-magic-mcp"]; // 清掉 --token 等 argv 残留
 });
@@ -156,10 +158,40 @@ test("宿主锁：串行执行 + 超时抛 LockTimeoutError", async () => {
 
 test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
   assert.equal(resolveAuthMode(), "auto");
-  process.env.MG_MCP_AUTH = "oauth_device";
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
   assert.equal(resolveAuthMode(), "oauth_device");
-  process.env.MG_MCP_AUTH = "nonsense";
+  process.env.MASTERGO_MCP_AUTH = "nonsense";
   assert.equal(resolveAuthMode(), "auto");
+});
+
+// 回归：文档口径是 MASTERGO_MCP_AUTH，曾实现误读 MG_MCP_AUTH，导致「按文档设的开关静默失效」。
+// 这条用例必须压在「变量名真的生效」上，而不是只测 resolveAuthMode 的返回值。
+test("F17 开关变量名以 MASTERGO_MCP_AUTH 为准（回归：误读 MG_MCP_AUTH）", () => {
+  saveCredential(BASE, makeCred());          // 本地有有效 OAuth 凭证
+  process.env.MG_MCP_TOKEN = "mg_pat_present";
+
+  // 文档口径 =pat：必须忽略凭证文件，只走 PAT
+  process.env.MASTERGO_MCP_AUTH = "pat";
+  assert.equal(resolveAccessToken(BASE)?.source, "pat", "MASTERGO_MCP_AUTH=pat 必须真的生效");
+  delete process.env.MASTERGO_MCP_AUTH;
+
+  // 文档口径 =oauth：必须用凭证文件，不得回落 PAT
+  process.env.MASTERGO_MCP_AUTH = "oauth";
+  assert.equal(resolveAccessToken(BASE)?.source, "oauth_device", "MASTERGO_MCP_AUTH=oauth 必须真的生效");
+  delete process.env.MASTERGO_MCP_AUTH;
+
+  // 兼容别名 MG_MCP_AUTH 仍可识别
+  process.env.MG_MCP_AUTH = "pat";
+  assert.equal(resolveAccessToken(BASE)?.source, "pat", "MG_MCP_AUTH 兼容别名应保留");
+});
+
+test("F17 =oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
+  process.env.MASTERGO_MCP_AUTH = "oauth";
+  process.env.MG_MCP_TOKEN = "mg_pat_but_forbidden";
+  assert.equal(resolveAccessToken(BASE), null);
+  // oauth_device 同义值行为一致
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
+  assert.equal(resolveAccessToken(BASE), null);
 });
 
 test("F17 auto：凭证文件优先于 PAT；过期凭证回落 PAT", () => {
@@ -179,7 +211,7 @@ test("F17 auto：凭证文件优先于 PAT；过期凭证回落 PAT", () => {
 });
 
 test("F17 pat：只有 PAT 生效（有凭证也不读）", () => {
-  process.env.MG_MCP_AUTH = "pat";
+  process.env.MASTERGO_MCP_AUTH = "pat";
   process.env.MG_MCP_TOKEN = "mg_pat_only";
   saveCredential(BASE, makeCred());
   const resolved = resolveAccessToken(BASE);
@@ -188,7 +220,7 @@ test("F17 pat：只有 PAT 生效（有凭证也不读）", () => {
 });
 
 test("F17 oauth_device：无凭证返回 null（不回落 PAT）", () => {
-  process.env.MG_MCP_AUTH = "oauth_device";
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
   process.env.MG_MCP_TOKEN = "mg_pat_ignored";
   assert.equal(resolveAccessToken(BASE), null);
 });
@@ -354,7 +386,7 @@ test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注 F17 回退�
 
 test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
   saveCredential(BASE, makeCred());
-  process.env.MG_MCP_AUTH = "pat";
+  process.env.MASTERGO_MCP_AUTH = "pat";
   process.env.MG_MCP_TOKEN = "pat-forced";
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);

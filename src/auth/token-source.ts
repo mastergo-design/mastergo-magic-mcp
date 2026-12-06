@@ -1,10 +1,10 @@
 /**
  * Access token 解析（F17 优先级）。
  *
- * `MASTERGO_MCP_AUTH`：
+ * `MASTERGO_MCP_AUTH`（`MG_MCP_AUTH` 为兼容别名，二者取其一即可）：
  *   - `auto`（默认）：OAuth 凭证文件优先，回落 PAT；
- *   - `pat`：只用 PAT（一条 env 即回退老路）；
- *   - `oauth_device`：只用 OAuth 凭证文件，不回落。
+ *   - `oauth`（同义 `oauth_device`）：只用 OAuth 凭证文件，不回落；
+ *   - `pat`：只用 PAT（一条 env 即回退老路）。
  *
  * ⚠ 本模块**不得 import `utils/api.ts`**（api.ts 反向依赖本模块做 R3 动态取值，
  * 双向引用会成环）。baseUrl 由调用方传入；HTTP 调用走 device-flow（axios 直连）。
@@ -22,10 +22,16 @@ export function resolveBaseUrl(): string {
 }
 
 export function resolveAuthMode(): AuthMode {
-  const raw = (process.env.MG_MCP_AUTH ?? "").trim().toLowerCase();
+  // 变量名以文档（改动清单 §4.2 / 总纲 F17）与 --status 输出为准：MASTERGO_MCP_AUTH。
+  // MG_MCP_AUTH 作为兼容别名保留（同一批 MG_* 前缀的既有习惯），二者取其一即可。
+  const raw = (process.env.MASTERGO_MCP_AUTH ?? process.env.MG_MCP_AUTH ?? "").trim().toLowerCase();
   if (!raw) return "auto";
-  if (raw === "auto" || raw === "pat" || raw === "oauth_device") return raw as AuthMode;
-  console.warn(`MASTERGO_MCP_AUTH="${raw}" 不是合法值（auto/pat/oauth_device），按 auto 处理。`);
+  // 文档口径 `oauth` 与内部口径 `oauth_device` 同义（后者是凭证文件里的 authSource 取值）。
+  if (raw === "oauth" || raw === "oauth_device") return "oauth_device";
+  if (raw === "auto" || raw === "pat") return raw as AuthMode;
+  console.warn(
+    `MASTERGO_MCP_AUTH="${raw}" 不是合法值（auto/oauth/pat），按 auto 处理。`
+  );
   return "auto";
 }
 
