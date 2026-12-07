@@ -18,7 +18,7 @@ import {
   type CredentialFile,
 } from "./credential-store";
 import { startDeviceFlow, pollForToken, revokeGrant, OAuthError } from "./device-flow";
-import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, patToken, isExpired } from "./token-source";
+import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, patToken, isExpired, DEFAULT_BASE_URL } from "./token-source";
 import { parseClientName } from "../utils/args";
 
 /** --logout 成功文案（client_wide 语义）。 */
@@ -124,8 +124,34 @@ export async function runLogin(): Promise<number> {
   console.log(
     `凭证详情：当前 access token 约 24 小时轮换一次（${formatUnix(cred.expiresAt)} 前自动续期），无需任何手动操作。`
   );
-  console.log("凭证已保存，可直接启动 MCP server（无需再配置 token）。");
+  console.log("");
+  console.log(mcpConfigHint(baseUrl));
   return 0;
+}
+
+/**
+ * `--login` 成功后的「最后一公里」引导：MCP 宿主（Cursor/Claude/WorkBuddy 等）
+ * 的配置里**不需要也不应该**再填 token——凭证文件优先（auto 模式），宿主 spawn
+ * 的 server 进程会读取同一份 `~/.config/mastergo-mcp/`。
+ * 若宿主配置里残留 MG_MCP_TOKEN，不会覆盖已登录凭证，但建议删除以免混淆。
+ */
+export function mcpConfigHint(baseUrl: string): string {
+  const urlArg = baseUrl === DEFAULT_BASE_URL ? "" : ` --url=${baseUrl}`;
+  return [
+    "下一步：在 MCP 客户端配置中使用本服务（无需任何 token）：",
+    "",
+    '  "mcpServers": {',
+    '    "mastergo-magic-mcp": {',
+    '      "command": "npx",',
+    '      "args": ["-y", "@mastergo/magic-mcp"' + (urlArg ? `, "${urlArg.trim()}"` : "") + "],",
+    '      "env": {}',
+    "    }",
+    "  }",
+    "",
+    "说明：授权凭证保存在 ~/.config/mastergo-mcp/（0600），所有客户端共享；",
+    "token 自动续期，配置里不要再填 MG_MCP_TOKEN（填了也不会生效，凭证优先）。",
+    "重新登录（--login）后无需重启 MCP 客户端，下一次请求自动使用新凭证。",
+  ].join("\n");
 }
 
 /**

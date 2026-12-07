@@ -332,6 +332,23 @@ test("一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () =
 // 用户视角的「有效期」是授权关系（RT 滑动续期），不是 24h 的 access token。
 // 曾经直白打印「access token 有效期至：<明天>」被误读成「授权一天就过期」，
 // 这条红线防止文案退回去。
+test("--login 成功后的 MCP 配置引导：免 token、凭证优先说明、非默认环境带 --url", async () => {
+  // runLogin 需要 pollForToken 走网络；这里直接测导出的输出构造逻辑——
+  // 把 printMcpConfigHint 提为可导出以便测试（不影响行为）。
+  const { mcpConfigHint } = await import("../src/auth/cli-commands");
+
+  const def = mcpConfigHint("https://mastergo.com");
+  assert.ok(def.includes('"args": ["-y", "@mastergo/magic-mcp"]'), "默认环境不带 --url");
+  assert.ok(!def.includes("--url="), `默认环境不应出现 --url: ${def}`);
+  assert.ok(def.includes("无需任何 token"));
+  assert.ok(def.includes("~/.config/mastergo-mcp"));
+  assert.ok(def.includes("不要再填 MG_MCP_TOKEN"), "必须明确告知配置里不要再填 token");
+  assert.ok(def.includes("无需重启"), "必须告知重新登录后无需重启客户端");
+
+  const custom = mcpConfigHint("https://dev.mastergo.com");
+  assert.ok(custom.includes('"--url=https://dev.mastergo.com"'), "非默认环境要带 --url");
+});
+
 test("登录保持文案不得以 access token 有效期代表授权有效期", () => {
   const t = loginKeepText(30 * 86400);
   assert.ok(t.includes("持续使用"), "必须表达「使用即保持」");

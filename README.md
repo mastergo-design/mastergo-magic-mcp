@@ -52,7 +52,30 @@ Restore design, save as HTML file: https://{domain}/goto/{shortLink}
 
 ## Usage
 
-### Obtaining MG_MCP_TOKEN
+### Authentication (Recommended: OAuth Login)
+
+No token needed. Run the login command once — a browser window opens, you approve, done:
+
+```bash
+npx -y @mastergo/magic-mcp --login
+```
+
+- A verification link and a user code are printed; opening the link in a browser where you are logged in to MasterGo is enough (the code is a fallback if the link opens elsewhere).
+- After approval, credentials are saved locally (`~/.config/mastergo-mcp/`, permission `0600`) and **refresh automatically** — as long as you keep using the tool, the login stays valid; only after a long idle period (~30 days) do you need to `--login` again.
+- Point your MCP client config at this package **without any token** (see the config snippets below). Multiple MCP clients share the same login.
+- Useful variants:
+  - `--url=https://<your-mastergo-host>` — for non-default environments (private deployment, etc.); credentials are stored per-host.
+  - `--logout` — revoke the authorization server-side and delete local credentials.
+  - `--status` / `--status --online` — show login state; `--online` also verifies the credential against the server.
+  - Re-login after revocation — no client restart needed; the next request picks up the new credentials automatically.
+
+#### Token priority
+
+If both are present, the **OAuth credential file wins**; `MG_MCP_TOKEN` is only used when no valid OAuth credential exists (e.g. before the first `--login`). To force PAT-only (e.g. as a fallback when OAuth is unavailable), set `MASTERGO_MCP_AUTH=pat`. The `--status` command always shows which source is actually in effect.
+
+### Obtaining MG_MCP_TOKEN (Alternative: Personal Access Token)
+
+If you prefer a static token (e.g. for headless CI where browser login is not possible):
 
 1. Visit https://mastergo.com
 2. Enter personal settings
@@ -80,7 +103,7 @@ npx @mastergo/magic-mcp --token=YOUR_TOKEN [--url=API_URL] [--rule=RULE_NAME] [-
 
 #### Parameters:
 
-- `--token=YOUR_TOKEN` (required): MasterGo API token for authentication
+- `--token=YOUR_TOKEN` (optional if logged in via `--login`): MasterGo API token for authentication. When both exist, the OAuth credential file takes priority — see [Token priority](#token-priority).
 - `--url=API_URL` (optional): API base URL, defaults to http://localhost:3000
 - `--rule=RULE_NAME` (optional): Add design rules to apply, can be used multiple times
 - `--proxy=PROXY_URL` (optional): HTTP/HTTPS proxy URL (e.g., `http://127.0.0.1:7890`), also supports `HTTPS_PROXY` / `HTTP_PROXY` environment variables
@@ -100,7 +123,8 @@ npx @mastergo/magic-mcp --token YOUR_TOKEN --url API_URL --rule RULE_NAME --prox
 
 Alternatively, you can use environment variables instead of command line arguments:
 
-- `MG_MCP_TOKEN` or `MASTERGO_API_TOKEN`: MasterGo API token
+- `MG_MCP_TOKEN` or `MASTERGO_API_TOKEN`: MasterGo API token (only used when no valid OAuth credential exists — see [Token priority](#token-priority))
+- `MASTERGO_MCP_AUTH`: Force a credential source — `auto` (default: OAuth credential file first, fall back to PAT) | `oauth` (OAuth only, no PAT fallback) | `pat` (PAT only, ignore OAuth credentials). Also accepts the legacy alias `MG_MCP_AUTH`.
 - `API_BASE_URL`: API base URL
 - `RULES`: JSON array of rules (e.g., `'["rule1", "rule2"]'`)
 - `DEFAULT_FORMAT`: Default output format for design-data tools (`json` | `yaml` | `tree`); the `--format` argument and an explicit per-call `format` tool parameter take precedence.
@@ -168,7 +192,23 @@ Cursor Mcp usage guide reference: https://docs.cursor.com/context/model-context-
 
 You can configure the MCP server using either command line arguments or environment variables:
 
-**Option 1: Using command line arguments**
+**Option 1: OAuth login (recommended — no token anywhere)**
+
+Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the browser, then use:
+
+```json
+{
+  "mcpServers": {
+    "mastergo-magic-mcp": {
+      "command": "npx",
+      "args": ["-y", "@mastergo/magic-mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+**Option 2: Static token via command line arguments**
 
 ```json
 {
@@ -187,7 +227,7 @@ You can configure the MCP server using either command line arguments or environm
 }
 ```
 
-**Option 2: Using environment variables**
+**Option 3: Static token via environment variables**
 
 ```json
 {
@@ -224,7 +264,23 @@ No local installation required. The MCP server runs remotely and is accessed via
 
 ### cline Usage
 
-**Option 1: Using command line arguments**
+**Option 1: OAuth login (recommended — no token anywhere)**
+
+Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the browser, then use:
+
+```json
+{
+  "mcpServers": {
+    "@master/mastergo-magic-mcp": {
+      "command": "npx",
+      "args": ["-y", "@mastergo/magic-mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+**Option 2: Static token via command line arguments**
 
 ```json
 {
@@ -243,7 +299,7 @@ No local installation required. The MCP server runs remotely and is accessed via
 }
 ```
 
-**Option 2: Using environment variables**
+**Option 3: Static token via environment variables**
 
 ```json
 {
@@ -262,7 +318,31 @@ No local installation required. The MCP server runs remotely and is accessed via
 
 ### Open Code Usage
 
-Open Code uses a `mcp` configuration block with `type: "local"` and `command` array:
+Open Code uses a `mcp` configuration block with `type: "local"` and `command` array.
+
+With OAuth login (run `npx -y @mastergo/magic-mcp --login` once first, no token needed):
+
+```json
+{
+  "mcp": {
+    "mastergo-magic-mcp": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "@mastergo/magic-mcp",
+        "--url=https://mastergo.com"
+      ],
+      "environment": {
+        "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+With a static token:
 
 ```json
 {
