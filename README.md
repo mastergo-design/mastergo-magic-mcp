@@ -65,10 +65,47 @@ npx -y @mastergo/magic-mcp --login
 - Point your MCP client config at this package **without any token** (see the config snippets below). Multiple MCP clients share the same login.
 - Useful variants:
   - `--url=https://<your-mastergo-host>` — for non-default environments (private deployment, etc.); credentials are stored per-host.
-  - `--scope="profile mcp:connect"` — override the requested scopes. By default the CLI requests the union of what your current credential already holds and what this version supports, so upgrading the CLI and running `--login` again grants new permissions without logging out first.
+  - `--scope="profile mcp:connect"` — override the requested scopes (see [Upgrading to new permissions](#upgrading-to-new-permissions)).
   - `--logout` — revoke the authorization server-side and delete local credentials.
   - `--status` / `--status --online` — show login state; `--online` also verifies the credential against the server.
   - Re-login after revocation — no client restart needed; the next request picks up the new credentials automatically.
+
+#### Upgrading to new permissions
+
+Permissions are fixed **at login time** — a credential keeps the scopes it was issued with, and token refresh does not widen them. So when a new version of this package can do more (for example, writing back to the canvas), an existing login does not pick that up automatically.
+
+Upgrading is one command — **do not `--logout` first**:
+
+```bash
+npx -y @mastergo/magic-mcp --login
+```
+
+The CLI requests the **union** of what your current credential already holds and what this version supports, so:
+
+| Situation | Result |
+|---|---|
+| New version adds a permission | Re-run `--login` → the new permission is added |
+| Older CLI version re-login | Previously granted permissions are **kept**, never dropped |
+| No change needed | Just keep using it — no action required |
+
+No client restart is needed after re-login; the next request uses the new credential.
+
+**If the server has not been updated yet**, `--login` falls back to the scopes the server does support and tells you which permissions are still missing:
+
+```
+提示：服务端暂不支持新权限（mcp:write），已按 profile mcp:connect 登录。
+      待服务端升级后重新 --login 即可获得完整权限（无需重启 MCP 客户端）。
+```
+
+Logging in still succeeds in this case — only the new permission is deferred until the server catches up.
+
+To request an exact scope set instead of the union (advanced, e.g. read-only by choice or for troubleshooting), pass `--scope` explicitly:
+
+```bash
+npx -y @mastergo/magic-mcp --login --scope="profile mcp:connect"
+```
+
+An explicit `--scope` is used as-is: there is no union and no fallback, so an unsupported value fails loudly.
 
 #### Token priority
 
