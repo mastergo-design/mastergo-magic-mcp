@@ -5,13 +5,13 @@
  * 这个脚本用真实 stdio 帧（newline-delimited JSON-RPC）跑一遍，可在盯发布/排查时手跑。
  *
  * 用法：
- *   SMOKE_FILE_ID=xxx SMOKE_LAYER_ID=yyy node scripts/mcp-smoke.mjs dist/index.js --url=https://dev.mastergo.com
+ *   SMOKE_FILE_ID=xxx SMOKE_LAYER_ID=yyy node scripts/mcp-smoke.mjs dist/index.js --url=https://<your-mastergo-host>
  *
  * 前置：需要可用的鉴权（OAuth 凭证文件或 MG_MCP_TOKEN），且该账号对目标文件有席位。
  *
  * 可选 env：
  *   SMOKE_REPEAT_DELAY_MS=4000   第一次 getDsl 后等 N 毫秒再调一次
- *                                （配合 SMOKE_EXPECT_FIRST_FAIL=1 验证 R3：鉴权头必须每次请求
+ *                                （配合 SMOKE_EXPECT_FIRST_FAIL=1 验证：鉴权头必须每次请求
  *                                 现场求值——把凭证换成失效 access token 但保留有效 refresh token，
  *                                 第一次应 401 并触发主动续期，第二次必须成功）
  *   SMOKE_EXPECT_FIRST_FAIL=1    第一次 getDsl 失败视为预期（不计入总失败）
@@ -199,7 +199,7 @@ try {
     await callDsl("getDsl#1", { expectFail: expectFirstFail });
     if (REPEAT_DELAY > 0) {
       await new Promise((r) => setTimeout(r, REPEAT_DELAY));
-      // 第二次必须成功：能证明鉴权头是每次请求现场求值的（R3）。
+      // 第二次必须成功：能证明鉴权头是每次请求现场求值的。
       await callDsl(`getDsl#2(+${REPEAT_DELAY}ms)`);
     }
   }

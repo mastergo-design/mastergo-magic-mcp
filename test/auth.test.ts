@@ -69,7 +69,7 @@ afterEach(() => {
 });
 
 const BASE = "https://mastergo.com";
-const DEV = "https://dev.mastergo.com";
+const DEV = "https://dev.mastergo.example.com";
 
 function makeCred(overrides: Partial<CredentialFile> = {}): CredentialFile {
   const now = Math.floor(Date.now() / 1000);
@@ -112,7 +112,7 @@ test("save/load: 原子写 + 读回一致；delete 后读不到", () => {
   assert.equal(loadCredential(BASE), null);
 });
 
-test("主文件损坏时回落 .bak 恢复（F32①）", () => {
+test("主文件损坏时回落 .bak 恢复", () => {
   const cred = makeCred({ accessToken: "mgd-at-from-bak" });
   saveCredential(BASE, cred);
   // 第二次保存后主文件是 v2，.bak 是 v1 —— 手动把主文件写坏
@@ -154,7 +154,7 @@ test("宿主锁：串行执行 + 超时抛 LockTimeoutError", async () => {
   await withCredentialLock(BASE, () => 42, { timeoutMs: 200 });
 });
 
-// ---- token-source：F17 优先级 ----
+// ---- token-source：凭证来源优先级 ----
 
 test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
   assert.equal(resolveAuthMode(), "auto");
@@ -166,7 +166,7 @@ test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
 
 // 回归：文档口径是 MASTERGO_MCP_AUTH，曾实现误读 MG_MCP_AUTH，导致「按文档设的开关静默失效」。
 // 这条用例必须压在「变量名真的生效」上，而不是只测 resolveAuthMode 的返回值。
-test("F17 开关变量名以 MASTERGO_MCP_AUTH 为准（回归：误读 MG_MCP_AUTH）", () => {
+test("开关变量名以 MASTERGO_MCP_AUTH 为准（回归：误读 MG_MCP_AUTH）", () => {
   saveCredential(BASE, makeCred());          // 本地有有效 OAuth 凭证
   process.env.MG_MCP_TOKEN = "mg_pat_present";
 
@@ -185,7 +185,7 @@ test("F17 开关变量名以 MASTERGO_MCP_AUTH 为准（回归：误读 MG_MCP_A
   assert.equal(resolveAccessToken(BASE)?.source, "pat", "MG_MCP_AUTH 兼容别名应保留");
 });
 
-test("F17 =oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
+test("=oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
   process.env.MASTERGO_MCP_AUTH = "oauth";
   process.env.MG_MCP_TOKEN = "mg_pat_but_forbidden";
   assert.equal(resolveAccessToken(BASE), null);
@@ -195,8 +195,8 @@ test("F17 =oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
 });
 
 // 锁定产品定稿（2026-12-06）：auto 下凭证文件优先，显式 MG_MCP_TOKEN 不覆盖。
-// 改成 env 优先会让 --login 被残留 env 静默盖掉（F17 的原始困惑）。
-test("F17 auto：凭证文件优先于 PAT（显式 env 不覆盖）；过期凭证回落 PAT", () => {
+// 改成 env 优先会让 --login 被残留 env 静默盖掉（用户视角的「登录了没生效」）。
+test("auto：凭证文件优先于 PAT（显式 env 不覆盖）；过期凭证回落 PAT", () => {
   saveCredential(BASE, makeCred());
   process.env.MG_MCP_TOKEN = "mg_pat_token";
   const resolved = resolveAccessToken(BASE);
@@ -212,7 +212,7 @@ test("F17 auto：凭证文件优先于 PAT（显式 env 不覆盖）；过期凭
   assert.equal(fallback.token, "mg_pat_token");
 });
 
-test("F17 pat：只有 PAT 生效（有凭证也不读）", () => {
+test("pat 模式：只有 PAT 生效（有凭证也不读）", () => {
   process.env.MASTERGO_MCP_AUTH = "pat";
   process.env.MG_MCP_TOKEN = "mg_pat_only";
   saveCredential(BASE, makeCred());
@@ -221,7 +221,7 @@ test("F17 pat：只有 PAT 生效（有凭证也不读）", () => {
   assert.equal(resolved.source, "pat");
 });
 
-test("F17 oauth_device：无凭证返回 null（不回落 PAT）", () => {
+test("oauth_device 模式：无凭证返回 null（不回落 PAT）", () => {
   process.env.MASTERGO_MCP_AUTH = "oauth_device";
   process.env.MG_MCP_TOKEN = "mg_pat_ignored";
   assert.equal(resolveAccessToken(BASE), null);
@@ -234,7 +234,7 @@ test("argv --token 仍作为 PAT 兜底（既有优先级不变）", () => {
   assert.equal(resolved.token, "mg_argv_token");
 });
 
-// ---- device-flow：F31 状态机（只看 body error，不看 HTTP status）----
+// ---- device-flow：轮询状态机（只看 body error，不看 HTTP status）----
 
 const okToken = {
   access_token: "mgd-at-new",
@@ -265,7 +265,7 @@ test("startDeviceFlow: 服务端错误 body → OAuthError", async () => {
   await assert.rejects(() => startDeviceFlow(BASE, "bad", "profile", poster), OAuthError);
 });
 
-test("F31: authorization_pending（HTTP 400 包装）继续轮询直到成功", async () => {
+test("authorization_pending（HTTP 400 包装）继续轮询直到成功", async () => {
   const { poster } = fakePoster([
     { status: 400, data: { error: "authorization_pending" } },
     { status: 400, data: { error: "authorization_pending" } },
@@ -275,7 +275,7 @@ test("F31: authorization_pending（HTTP 400 包装）继续轮询直到成功", 
   assert.equal(token.access_token, "mgd-at-new");
 });
 
-test("F31: slow_down 按节奏继续、access_denied/expired_token/invalid_grant 终态抛错", async () => {
+test("slow_down 按节奏继续、access_denied/expired_token/invalid_grant 终态抛错", async () => {
   const slow = fakePoster([
     { status: 400, data: { error: "slow_down" } },
     { status: 200, data: okToken },
@@ -314,7 +314,7 @@ test("revokeGrant: revoked:true 幂等成功 / 非 200 语义抛错（假撤销�
   await assert.rejects(() => revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", bad.poster), OAuthError);
 });
 
-// ---- E8-C5 / 防成环清单文案红线 ----
+// ---- 文案红线（client_wide / 禁止自动重授权）----
 
 test("文案红线：--logout 是 client_wide 语义，禁止「仅本设备」", () => {
   assert.ok(LOGOUT_SUCCESS_TEXT.includes("同一账号的其它设备"), LOGOUT_SUCCESS_TEXT);
@@ -322,13 +322,13 @@ test("文案红线：--logout 是 client_wide 语义，禁止「仅本设备」"
   assert.ok(!LOGOUT_SUCCESS_TEXT.includes("仅本设备"), "不得出现「仅本设备」");
 });
 
-test("R1：一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () => {
+test("一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () => {
   assert.equal(WRITE_NOT_AVAILABLE_TEXT, "写权限将在后续版本开放，当前仅支持只读授权。");
   assert.ok(RELOGIN_HINT_TEXT.includes("重新 --login"));
   assert.ok(!RELOGIN_HINT_TEXT.includes("自动"), "401 提示不得包含自动重授权语义");
 });
 
-// ---- --status 的「实际生效来源」（F17）与本地文件的对账 ----
+// ---- --status 的「实际生效来源」与本地文件的对账 ----
 //
 // 背景（本地构建验证时发现）：原实现 --status 只打印「本地凭证是什么」，
 // 不打印「实际会用哪张票」；--status --online 更是固定拿本地凭证去探活，
@@ -374,7 +374,7 @@ test("--status：有效 OAuth 凭证时实际生效来源=oauth_device", async (
   assert.match(out, /实际生效来源：oauth_device/);
 });
 
-test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注 F17 回退（不得只说凭证已过期）", async () => {
+test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注回退（不得只说凭证已过期）", async () => {
   const now = Math.floor(Date.now() / 1000);
   saveCredential(BASE, makeCred({ expiresAt: now - 3600 }));
   process.env.MG_MCP_TOKEN = "pat-after-expiry";
@@ -383,7 +383,7 @@ test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注 F17 回退�
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
   assert.match(out, /（已过期）/, "本地凭证块仍要如实显示文件状态");
-  assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按 F17 回退）/, out);
+  assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
 });
 
 test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
@@ -419,7 +419,7 @@ test("--status --online：探活必须用「生效中的票」，不能拿过期
 
     assert.deepEqual(seenAuth, ["Bearer pat-after-expiry"], "探活必须用 PAT，不能用过期 OAuth 凭证");
     assert.equal(code, 1);
-    assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按 F17 回退）/, out);
+    assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
     assert.match(out, /在线校验：已失效（PAT）/, out);
     assert.ok(!/已失效（oauth_device）/.test(out), "不得把过期凭证当生效凭证下失效结论");
   } finally {

@@ -1,12 +1,12 @@
 /**
- * Access token 解析（F17 优先级）。
+ * Access token 解析（凭证来源优先级）。
  *
  * `MASTERGO_MCP_AUTH`（`MG_MCP_AUTH` 为兼容别名，二者取其一即可）：
  *   - `auto`（默认）：OAuth 凭证文件优先，回落 PAT；
  *   - `oauth`（同义 `oauth_device`）：只用 OAuth 凭证文件，不回落；
  *   - `pat`：只用 PAT（一条 env 即回退老路）。
  *
- * ⚠ 本模块**不得 import `utils/api.ts`**（api.ts 反向依赖本模块做 R3 动态取值，
+ * ⚠ 本模块**不得 import `utils/api.ts`**（api.ts 反向依赖本模块做动态取值，
  * 双向引用会成环）。baseUrl 由调用方传入；HTTP 调用走 device-flow（axios 直连）。
  */
 import { loadCredential, saveCredential, withCredentialLock, CLIENT_ID, type CredentialFile } from "./credential-store";
@@ -22,7 +22,7 @@ export function resolveBaseUrl(): string {
 }
 
 export function resolveAuthMode(): AuthMode {
-  // 变量名以文档（改动清单 §4.2 / 总纲 F17）与 --status 输出为准：MASTERGO_MCP_AUTH。
+  // 变量名以文档与 --status 输出为准：MASTERGO_MCP_AUTH。
   // MG_MCP_AUTH 作为兼容别名保留（同一批 MG_* 前缀的既有习惯），二者取其一即可。
   const raw = (process.env.MASTERGO_MCP_AUTH ?? process.env.MG_MCP_AUTH ?? "").trim().toLowerCase();
   if (!raw) return "auto";
@@ -51,7 +51,7 @@ export interface ResolvedToken {
 }
 
 /**
- * 按 F17 优先级解析当前可用 token。返回 null 表示该模式下无可用凭证
+ * 按优先级解析当前可用 token。返回 null 表示该模式下无可用凭证
  * （auto 双双缺失 / oauth_device 无凭证 / pat 无 PAT），由调用方决定报错或回落。
  */
 export function resolveAccessToken(baseUrl: string): ResolvedToken | null {
@@ -67,7 +67,7 @@ export function resolveAccessToken(baseUrl: string): ResolvedToken | null {
   }
   // auto：**凭证文件优先**，回落 PAT（过期凭证自动让位给 PAT）。
   // ⚠ 这是产品 2026-12-06 定稿的优先级，不要改成「显式 env 覆盖凭证」：
-  // 那样 --login 会被残留的 MG_MCP_TOKEN 悄悄盖掉，正是 F17 要解决的「登录了没生效」。
+  // 那样 --login 会被残留的 MG_MCP_TOKEN 悄悄盖掉，造成「登录了没生效」。
   // 需要强制 PAT 时用 MASTERGO_MCP_AUTH=pat（唯一硬回退开关）。
   // PAT 本身是过渡形态，P3 随 OAuth 覆盖率提升退役。
   if (cred && !isExpired(cred)) return { token: cred.accessToken, source: "oauth_device", cred };
@@ -75,7 +75,7 @@ export function resolveAccessToken(baseUrl: string): ResolvedToken | null {
   return null;
 }
 
-// ---- 临近过期主动刷新（R4）----
+// ---- 临近过期主动刷新 ----
 
 const PROACTIVE_REFRESH_WINDOW_SECONDS = 300; // 过期前 5 分钟
 const PROACTIVE_RETRY_COOLDOWN_SECONDS = 30;

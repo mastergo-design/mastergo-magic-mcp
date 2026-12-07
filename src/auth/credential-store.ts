@@ -1,16 +1,16 @@
 /**
- * OAuth 凭证文件存储（F32 + N8 + R4 锁）。
+ * OAuth 凭证文件存储（原子写 + 权限收紧 + 宿主级锁）。
  *
  * 路径：`~/.config/mastergo-mcp/cred-<hostHash>.json`
  *   - hostHash = SHA-256(baseUrl host) 前 8 位 —— prod/dev/私有化多环境凭证隔离；
  *   - 内容 schema 见 `CredentialFile`；
  *   - **禁止落盘**：user_code 完整值、approval_nonce、任何服务端 audit 字段。
  *
- * 原子写（F32①）：同目录临时文件 → fsync → rename 覆盖；保留上一版 .bak；
- * 启动解析失败先尝试 .bak 恢复。权限 POSIX chmod 0600；Windows（N8）P1 至少
+ * 原子写：同目录临时文件 → fsync → rename 覆盖；保留上一版 .bak；
+ * 启动解析失败先尝试 .bak 恢复。权限 POSIX chmod 0600；Windows 下 P1 至少
  * 打印一次警告——chmod 在 Windows 上不提供同等的用户隔离保护。
  *
- * 宿主级锁（F32②）：`lock-<hostHash>`，`fs.openSync('wx')` 独占创建 + 重试超时
+ * 宿主级锁：`lock-<hostHash>`，`fs.openSync('wx')` 独占创建 + 重试超时
  * 自实现（零依赖，不引 lockfile 库）。`--login` / `--logout` / refresh / `--status`
  * 共用同一把锁；临界区覆盖「读凭证 → 网络调用 → 写凭证」整段，网络调用必须在
  * 锁内——否则双进程同时刷新、后写覆盖前写，另一进程的新 RT 丢失。
@@ -73,7 +73,7 @@ function parseCred(raw: string): CredentialFile | null {
 }
 
 /**
- * 读取凭证。主文件解析失败时尝试 .bak 恢复（F32① 的回滚路径）。
+ * 读取凭证。主文件解析失败时尝试 .bak 恢复（原子写的回滚路径）。
  * 文件不存在返回 null——这不是错误，`auto` 模式会回落 PAT。
  */
 export function loadCredential(baseUrl: string): CredentialFile | null {
@@ -182,7 +182,7 @@ export async function withCredentialLock<T>(
   }
 }
 
-/** Windows 权限警告（N8：P1 至少做「启动打印一次警告」这一档）。 */
+/** Windows 权限警告（P1 至少做「启动打印一次警告」这一档）。 */
 export function warnCredentialPermissionsIfWindows(): void {
   if (IS_WINDOWS) {
     console.warn(

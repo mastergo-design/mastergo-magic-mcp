@@ -253,10 +253,10 @@ export interface CodeResponse {
  * 数据驱动地推进 PAT 退役（P3 五步渐退）。
  *
  * 安全约束：自报头可被任何调用方伪造，仅用于服务端日志分析与统计，
- * 不构成鉴权或限流豁免依据（与 E8-S1「IP 类元数据不可信」同源原则）。
+ * 不构成鉴权或限流豁免依据（IP 类元数据不可信原则）。
  */
 // 静态头缓存：Content-Type/Accept/UA/自报头/自定义头在进程启动后不变，memo 安全。
-// ⚠ R3：`X-MG-UserAccessToken` **不在**缓存里——OAuth 模式下 refresh 会轮换 token，
+// ⚠ `X-MG-UserAccessToken` **不在**缓存里——OAuth 模式下 refresh 会轮换 token，
 // boot memo 会导致刷新后仍带旧 token（401 循环直到重启）。鉴权头每次请求现场求值。
 let _staticHeaderCache: Record<string, string> | null = null;
 
@@ -275,7 +275,7 @@ function getStaticHeaders(): Record<string, string> {
 // 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
 export const getCommonHeader = (): Record<string, string> => {
   const headers = { ...getStaticHeaders() };
-  // R3 + F17：每次请求求值鉴权 token（OAuth 凭证文件优先，回落 PAT）。
+  // 每次请求求值鉴权 token（OAuth 凭证文件优先，回落 PAT）。
   // 临期（<5min）时 fire-and-forget 触发主动续期，下一次请求即带新 token。
   try {
     const baseUrl = getBaseUrl();

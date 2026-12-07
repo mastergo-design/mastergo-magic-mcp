@@ -1,7 +1,7 @@
 /**
- * CLI 子命令实现：--login / --logout / --status（E8-C5 文案全表）。
+ * CLI 子命令实现：--login / --logout / --status。
  *
- * 硬约束（防成环检查清单 C1/C3）：
+ * 硬约束（多设备互踢防护）：
  *   - 任何 401 后**禁止**自动重新发起设备流——只提示，由人决定是否重新 --login；
  *   - --logout 文案是 client_wide 语义，**禁止写「仅本设备」**；
  *   - 5xx 撤销失败 → 本地凭证保留、提示可重试（不做「假撤销」）。
@@ -21,11 +21,11 @@ import { startDeviceFlow, pollForToken, revokeGrant, OAuthError } from "./device
 import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, patToken, isExpired } from "./token-source";
 import { parseClientName } from "../utils/args";
 
-/** E8-C5 定稿：--logout 成功文案（client_wide 语义）。 */
+/** --logout 成功文案（client_wide 语义）。 */
 export const LOGOUT_SUCCESS_TEXT = "已撤销该客户端的授权；同一账号的其它设备需重新 --login";
-/** R1 定稿：一期只读，写相关参数直接拒绝。 */
+/** 一期只读：写相关参数直接拒绝。 */
 export const WRITE_NOT_AVAILABLE_TEXT = "写权限将在后续版本开放，当前仅支持只读授权。";
-/** E8-C5 定稿：401 终态提示（禁止自动重授权——多设备互踢成环防护）。 */
+/** 401 终态提示（禁止自动重授权——多设备互踢成环防护）。 */
 export const RELOGIN_HINT_TEXT = "可能已在其他设备重新授权，请重新 --login";
 
 const DEFAULT_SCOPES = ["profile", "mcp:connect"];
@@ -41,7 +41,7 @@ function formatUnix(ts: number): string {
 /**
  * 发起设备授权（只读）。
  *
- * N5 scope 粘性：无参 `--login` 沿用上次 scopes（多机间不静默降级）；
+ * scope 粘性：无参 `--login` 沿用上次 scopes（多机间不静默降级）；
  * 首次登录签 `profile mcp:connect`。
  */
 export async function runLogin(): Promise<number> {
@@ -63,7 +63,7 @@ export async function runLogin(): Promise<number> {
     throw err;
   }
 
-  // E8-C5：read 登录打印 verification_uri_complete（一键直达）。
+  // read 登录打印 verification_uri_complete（一键直达）。
   console.log("");
   console.log("请在浏览器打开以下链接完成授权（10 分钟内有效）：");
   console.log(`  ${grant.verification_uri_complete}`);
@@ -145,8 +145,8 @@ export async function runLogout(): Promise<number> {
 /**
  * 查看授权状态（--status / --status --online）。
  *
- * 契约（E8-C5 / 改动清单 §4.7）：--status 要给出 scopes / 过期时间 / authSource /
- * **实际生效来源（F17）**；--status --online 校验的是「真实有效性」——即**当前
+ * 契约：--status 要给出 scopes / 过期时间 / authSource /
+ * **实际生效来源**；--status --online 校验的是「真实有效性」——即**当前
  * 实际会被发出去的那张票**，不是本地文件里躺着的票。
  *
  * 这两点是同一个问题的两面：auto 模式下本地 OAuth 凭证过期会回落 PAT，
@@ -177,7 +177,7 @@ export async function runStatus(online: boolean): Promise<number> {
     console.log(`updatedAt：${cred.updatedAt}`);
   }
 
-  // F17 实际生效来源：必须显式打印，不能让用户从上面几行自己推。
+  // 实际生效来源：必须显式打印，不能让用户从上面几行自己推。
   const resolved = resolveAccessToken(baseUrl);
   if (!resolved) {
     console.log("实际生效来源：无（没有可用凭证）");
@@ -187,13 +187,13 @@ export async function runStatus(online: boolean): Promise<number> {
   const sourceLabel = resolved.source === "pat" ? "PAT" : "oauth_device";
   const fallbackNote =
     resolved.source === "pat" && cred && isExpired(cred)
-      ? "（本地 OAuth 凭证已过期，按 F17 回退）"
+      ? "（本地 OAuth 凭证已过期，按优先级回退）"
       : "";
   console.log(`实际生效来源：${sourceLabel}${fallbackNote}`);
 
   if (!online) return 0;
 
-  // 本地文件可能已被撤销/被其它设备踢掉——真调一次验活（E8-C5），用生效中的票。
+  // 本地文件可能已被撤销/被其它设备踢掉——真调一次验活，用生效中的票。
   try {
     const resp = await axios.get(`${baseUrl}/api/v1/user`, {
       headers: { Authorization: `Bearer ${resolved.token}` },

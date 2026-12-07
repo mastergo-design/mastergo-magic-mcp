@@ -1,8 +1,8 @@
 /**
- * RFC 8628 设备授权流（F31 状态机 + E8-S1）。
+ * RFC 8628 设备授权流。
  *
- * ⚠ F31 关键约束：轮询判据**只看 body 的 `error` 字段，不看 HTTP status**——
- * LEM 把 `authorization_pending` 包在 HTTP 400 里返回（2026-12-04 dev 实测），
+ * ⚠ 关键约束：轮询判据**只看 body 的 `error` 字段，不看 HTTP status**——
+ * 服务端把 `authorization_pending` 包在 HTTP 400 里返回，
  * 按 status 判断会把「等待授权」当成失败。
  *
  * scope 必填（2026-12-04 实测勘误：/device/code 不传 scope 直接 400）。
@@ -12,7 +12,7 @@ import axios from "axios";
 
 export const DEFAULT_POLL_INTERVAL_SECONDS = 5;
 
-/** 设备流六要素（E8-C5 一键链接依赖 verification_uri_complete）。 */
+/** 设备流六要素（一键链接依赖 verification_uri_complete）。 */
 export interface DeviceCodeResponse {
   device_code: string;
   user_code: string;
@@ -55,7 +55,7 @@ const defaultPoster: Poster = async (url, form) => {
   const resp = await axios.post(url, new URLSearchParams(form).toString(), {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     timeout: 30_000,
-    validateStatus: () => true, // 交给 F31 状态机按 body 分诊
+    validateStatus: () => true, // 交给轮询状态机按 body 分诊
   });
   return { status: resp.status, data: resp.data };
 };
@@ -93,7 +93,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 轮询换票（F31 状态机）。
+ * 轮询换票（状态机只认 body error，见文件头注释）。
  *
  * @param onPoll 每次轮询前的回调（CLI 用它打印「等待授权…」进度）。
  * @returns token 响应；`access_denied` / `expired_token` 等终态抛 OAuthError。
@@ -164,7 +164,7 @@ export async function refreshTokens(
   throw new OAuthError(data?.error ?? "invalid_grant", data?.error_description);
 }
 
-/** 撤销授权（E8-C1：refresh_token 作凭证、幂等、防枚举——不存在也返回 200）。 */
+/** 撤销授权（refresh_token 作凭证、幂等、防枚举——不存在也返回 200）。 */
 export async function revokeGrant(
   baseUrl: string,
   clientId: string,

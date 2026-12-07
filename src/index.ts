@@ -358,11 +358,11 @@ async function main() {
   // Parse command line arguments and set environment variables
   const { token, baseUrl, rules, debug, noRule, noPrefix, proxy, format } = parserArgs();
 
-  // E8-C5：CLI 子命令路径（--login/--logout/--status）——不注册 MCP 工具、
+  // CLI 子命令路径（--login/--logout/--status）——不注册 MCP 工具、
   // 不连 stdio transport，执行后按退出码结束进程。
   const cliCommand = getCliCommand();
   if (cliCommand) {
-    // R1：一期只读，写相关参数直接拒绝（CLI 改动清单 R1；行为矩阵见防成环清单 Q1）。
+    // 一期只读：写相关参数直接拒绝。
     if (hasFlag("--with-write") || hasFlag("--read-only")) {
       console.error(WRITE_NOT_AVAILABLE_TEXT);
       process.exit(1);

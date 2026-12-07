@@ -290,7 +290,7 @@ function parseFormat(): string | undefined {
 export type CliCommand = "login" | "logout" | "status";
 
 /**
- * CLI 子命令识别（E8-C5）：argv 含 --login / --logout / --status 时进入命令路径
+ * CLI 子命令识别：argv 含 --login / --logout / --status 时进入命令路径
  * （不启动 MCP server），否则走既有 MCP server 模式。首个命中即返回。
  */
 export function getCliCommand(): CliCommand | undefined {
