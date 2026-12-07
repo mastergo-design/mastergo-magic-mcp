@@ -27,6 +27,12 @@ export interface DeviceTokenResponse {
   refresh_token: string;
   token_type: string;
   expires_in: number;
+  /**
+   * 扩展字段（服务端透出，旧版本缺省）：授权关系（refresh token）的有效期秒数。
+   * 用户视角的「授权保持多久」由它决定（滑动续期），不是 expires_in 那张 24h 门禁卡。
+   * 0/缺省 = 旧版本服务端，调用方应隐藏具体天数而非猜默认值。
+   */
+  refresh_token_expires_in?: number;
   scope?: string;
   entity_id?: number;
   entity_type?: string;

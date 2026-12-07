@@ -30,7 +30,7 @@ import {
   LOGOUT_SUCCESS_TEXT,
   WRITE_NOT_AVAILABLE_TEXT,
   RELOGIN_HINT_TEXT,
-  LOGIN_KEEP_TEXT,
+  loginKeepText,
   runStatus,
 } from "../src/auth/cli-commands";
 
@@ -333,10 +333,25 @@ test("一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () =
 // 曾经直白打印「access token 有效期至：<明天>」被误读成「授权一天就过期」，
 // 这条红线防止文案退回去。
 test("登录保持文案不得以 access token 有效期代表授权有效期", () => {
-  assert.ok(LOGIN_KEEP_TEXT.includes("持续使用"), "必须表达「使用即保持」");
-  assert.ok(LOGIN_KEEP_TEXT.includes("30 天"), "必须给出真实的失效条件（RT 滑动 30 天）");
-  assert.ok(!LOGIN_KEEP_TEXT.includes("有效期至"), "禁止出现绝对过期时间表述");
-  assert.ok(!LOGIN_KEEP_TEXT.includes("24"), "登录保持说明里不得出现 24h（那是 access token 的事）");
+  const t = loginKeepText(30 * 86400);
+  assert.ok(t.includes("持续使用"), "必须表达「使用即保持」");
+  assert.ok(t.includes("30 天"), "必须给出真实的失效条件（来自服务端 refresh_token_expires_in）");
+  assert.ok(!t.includes("有效期至"), "禁止出现绝对过期时间表述");
+  assert.ok(!t.includes("24"), "登录保持说明里不得出现 24h（那是 access token 的事）");
+});
+
+// 「约 N 天」必须跟随服务端 refresh_token_expires_in，不得硬编码：
+// 运维把 oauth.device.refresh_token_ttl 调成 90 天后，文案应说 90 天。
+test("登录保持文案的天数来自服务端 TTL（动态，非硬编码）", () => {
+  assert.match(loginKeepText(30 * 86400), /约 30 天/);
+  assert.match(loginKeepText(90 * 86400), /约 90 天/, "90 天配置必须如实展示");
+  assert.match(loginKeepText(365 * 86400), /约 365 天/);
+  // 旧版本服务端缺省（0/undefined）→ 模糊表述，不得出现任何拍脑袋数字
+  const fallback = loginKeepText(0);
+  assert.ok(fallback.includes("长期不使用"), "缺省时用模糊表述");
+  assert.ok(!/\d+ 天/.test(fallback), `缺省时不得出现具体天数: ${fallback}`);
+  // 不足 2 天按模糊表述（避免「约 0 天」）
+  assert.ok(!/\d+ 天/.test(loginKeepText(3600)), "超短 TTL 也走模糊表述");
 });
 
 // ---- --status 的「实际生效来源」与本地文件的对账 ----

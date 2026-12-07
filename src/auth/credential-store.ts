@@ -33,6 +33,12 @@ export interface CredentialFile {
   scopes: string[];
   /** access token 过期时间（unix 秒） */
   expiresAt: number;
+  /**
+   * 授权关系（refresh token）的有效期秒数，来自服务端扩展字段
+   * refresh_token_expires_in。用于「授权保持约 N 天」文案；0/缺省 = 旧版本
+   * 服务端未透出，展示时隐藏具体天数。
+   */
+  refreshExpiresIn?: number;
   authSource: "oauth_device";
   updatedAt: string;
 }

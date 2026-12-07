@@ -32,8 +32,15 @@ export const RELOGIN_HINT_TEXT = "可能已在其他设备重新授权，请重�
  * ⚠ 用户视角的「有效期」是授权关系（refresh token，滑动续期），不是 24h 的 access token。
  * 曾经直白打印「access token 有效期至：<明天>」，多轮用户反馈被误读成「授权一天就过期」。
  */
-export const LOGIN_KEEP_TEXT =
-  "授权状态：已登录。只要持续使用，授权会自动保持有效；长期不使用（约 30 天）后才需要重新 --login。";
+export function loginKeepText(refreshExpiresIn: number): string {
+  // 服务端透出了真实 RT TTL → 按天数表述（<2 天按小时，避免「约 0 天」）；
+  // 旧版本服务端（缺省）→ 不猜数字，模糊表述。
+  if (refreshExpiresIn >= 2 * 86400) {
+    const days = Math.round(refreshExpiresIn / 86400);
+    return `授权状态：已登录。只要持续使用，授权会自动保持有效；连续约 ${days} 天不使用后需要重新 --login。`;
+  }
+  return "授权状态：已登录。只要持续使用，授权会自动保持有效；长期不使用后需要重新 --login。";
+}
 
 const DEFAULT_SCOPES = ["profile", "mcp:connect"];
 
@@ -106,13 +113,14 @@ export async function runLogin(): Promise<number> {
     refreshToken: token.refresh_token,
     scopes,
     expiresAt: nowUnix() + token.expires_in,
+    refreshExpiresIn: token.refresh_token_expires_in || 0,
     authSource: "oauth_device",
     updatedAt: new Date().toISOString(),
   };
   await withCredentialLock(baseUrl, () => saveCredential(baseUrl, cred));
 
   console.log(`授权完成。scopes: ${scopes.join(" ")}`);
-  console.log(LOGIN_KEEP_TEXT);
+  console.log(loginKeepText(cred.refreshExpiresIn || 0));
   console.log(
     `凭证详情：当前 access token 约 24 小时轮换一次（${formatUnix(cred.expiresAt)} 前自动续期），无需任何手动操作。`
   );
