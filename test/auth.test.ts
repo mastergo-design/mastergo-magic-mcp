@@ -31,6 +31,10 @@ import {
   WRITE_NOT_AVAILABLE_TEXT,
   RELOGIN_HINT_TEXT,
   loginKeepText,
+  CLI_SCOPES,
+  resolveLoginScopes,
+  dedupeScopes,
+  downgradeScopes,
   runStatus,
 } from "../src/auth/cli-commands";
 
@@ -266,6 +270,18 @@ test("startDeviceFlow: 服务端错误 body → OAuthError", async () => {
   await assert.rejects(() => startDeviceFlow(BASE, "bad", "profile", poster), OAuthError);
 });
 
+// runLogin 的 scope 降级分支靠 err.code === "invalid_scope" 分诊——这个契约
+// 必须锁住：若服务端改成别的码名，降级会静默失效（用户看到原始报错，登不上）。
+test("startDeviceFlow: 服务端拒绝 scope 时抛 OAuthError(code=invalid_scope)", async () => {
+  const { poster } = fakePoster([
+    { status: 400, data: { error: "invalid_scope", error_description: "scope is not allowed" } },
+  ]);
+  await assert.rejects(
+    () => startDeviceFlow(BASE, CLIENT_ID, "profile mcp:write", poster),
+    (e: unknown) => e instanceof OAuthError && e.code === "invalid_scope"
+  );
+});
+
 test("authorization_pending（HTTP 400 包装）继续轮询直到成功", async () => {
   const { poster } = fakePoster([
     { status: 400, data: { error: "authorization_pending" } },
@@ -347,6 +363,67 @@ test("--login 成功后的 MCP 配置引导：免 token、凭证优先说明、�
 
   const custom = mcpConfigHint("https://dev.mastergo.com");
   assert.ok(custom.includes('"--url=https://dev.mastergo.com"'), "非默认环境要带 --url");
+});
+
+// ---- scope 语义：union 只增不减 + 降级兜底 ----
+// 背景：--login 原实现「沿用上次 scopes」，导致权限只能缩水不能升级
+// （新增 mcp:write 后老用户重新登录仍是只读）。改为 union(已有, CLI_SCOPES)。
+
+test("scope：首次登录 = CLI_SCOPES", () => {
+  assert.deepEqual(resolveLoginScopes(undefined, undefined), dedupeScopes(CLI_SCOPES));
+});
+
+test("scope：union 只增不减——已有只读 + 新全集含写 → 得到并集", () => {
+  const existing = ["profile", "mcp:connect"];
+  const next = resolveLoginScopes(undefined, existing);
+  assert.deepEqual(next, dedupeScopes([...existing, ...CLI_SCOPES]), "应为并集且去重排序");
+  for (const x of existing) assert.ok(next.includes(x), `不得丢掉已有 scope: ${x}`);
+});
+
+test("scope：旧版 CLI 重新登录不会缩水（已有 write 被保留）", () => {
+  // 模拟「某设备已通过新版拿到 mcp:write，用户回退到旧版 CLI 重新登录」
+  const existing = ["profile", "mcp:connect", "mcp:write"];
+  const next = resolveLoginScopes(undefined, existing);
+  assert.ok(next.includes("mcp:write"), "关键：已获得的权限不得被覆盖掉");
+  assert.ok(next.includes("mcp:connect"));
+});
+
+test("scope：--scope 显式指定优先于 union", () => {
+  const explicit = ["profile"];
+  assert.deepEqual(resolveLoginScopes(explicit, ["profile", "mcp:connect", "mcp:write"]), ["profile"]);
+  assert.deepEqual(resolveLoginScopes(["profile", "mcp:connect"], undefined), ["profile", "mcp:connect"]);
+});
+
+test("scope：dedupeScopes 去重 + 排序 + 丢弃空串", () => {
+  assert.deepEqual(dedupeScopes(["b", "a", "b", " ", ""]), ["a", "b"]);
+  assert.deepEqual(dedupeScopes([" profile ", "profile"]), ["profile"]);
+  assert.deepEqual(dedupeScopes([]), []);
+});
+
+test("scope 降级：服务端不支持新权限时回退到已有 + 只读最小集", () => {
+  // 升级窗口期：CLI 已要 mcp:write，但服务端还没发版
+  const attempted = ["mcp:connect", "mcp:write", "profile"];
+  const existing = ["profile", "mcp:connect"];
+  const fallback = downgradeScopes(attempted, existing, undefined);
+  assert.ok(fallback, "应给出降级候选");
+  assert.ok(!fallback!.includes("mcp:write"), "降级必须剔除服务端不认识的新权限");
+  assert.ok(fallback!.includes("mcp:connect"), "必须保留能登录的最小集");
+});
+
+test("scope 降级：首次登录（无已有凭证）也降级到只读最小集", () => {
+  const fallback = downgradeScopes(["mcp:connect", "mcp:write", "profile"], undefined, undefined);
+  assert.ok(fallback);
+  assert.ok(!fallback!.includes("mcp:write"));
+  assert.deepEqual(fallback, ["mcp:connect", "profile"]);
+});
+
+test("scope 降级：显式 --scope 时不降级（用户意图明确）", () => {
+  assert.equal(downgradeScopes(["mcp:write"], undefined, ["mcp:write"]), null);
+});
+
+test("scope 降级：无新权限可剔时不降级（避免无意义重试）", () => {
+  const same = dedupeScopes(["profile", "mcp:connect"]);
+  assert.equal(downgradeScopes(same, ["profile", "mcp:connect"], undefined), null, "回退集与尝试集相同则不该重试");
 });
 
 test("登录保持文案不得以 access token 有效期代表授权有效期", () => {

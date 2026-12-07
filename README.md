@@ -65,6 +65,7 @@ npx -y @mastergo/magic-mcp --login
 - Point your MCP client config at this package **without any token** (see the config snippets below). Multiple MCP clients share the same login.
 - Useful variants:
   - `--url=https://<your-mastergo-host>` — for non-default environments (private deployment, etc.); credentials are stored per-host.
+  - `--scope="profile mcp:connect"` — override the requested scopes. By default the CLI requests the union of what your current credential already holds and what this version supports, so upgrading the CLI and running `--login` again grants new permissions without logging out first.
   - `--logout` — revoke the authorization server-side and delete local credentials.
   - `--status` / `--status --online` — show login state; `--online` also verifies the credential against the server.
   - Re-login after revocation — no client restart needed; the next request picks up the new credentials automatically.

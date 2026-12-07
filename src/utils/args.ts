@@ -88,6 +88,33 @@ function parseNoPrefix(): boolean | undefined {
   return undefined;
 }
 
+/**
+ * `--scope`（仅 --login 使用）：显式覆盖申请的 scope 列表。
+ * 支持 `--scope "profile mcp:connect"` 与 `--scope a,b`（空格/逗号分隔）。
+ *
+ * 不传则走 union(已有凭证 scopes, CLI_SCOPES) 语义——见 resolveLoginScopes。
+ * 显式指定的主要用途：降级排查、只申请只读、或服务端暂不支持新权限时绕过。
+ */
+export function parseScope(): string[] | undefined {
+  const args = getArgs();
+  for (let i = 0; i < args.length; i++) {
+    let raw: string | undefined;
+    if (args[i] === "--scope" && i + 1 < args.length) {
+      raw = args[i + 1];
+    } else if (args[i].startsWith("--scope=")) {
+      raw = args[i].slice("--scope=".length);
+    }
+    if (raw !== undefined) {
+      const scopes = raw
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      return scopes.length > 0 ? scopes : undefined;
+    }
+  }
+  return undefined;
+}
+
 function parseProxy(): string {
   const args = getArgs();
   let proxy = "";

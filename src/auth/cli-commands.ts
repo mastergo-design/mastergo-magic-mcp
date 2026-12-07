@@ -19,7 +19,7 @@ import {
 } from "./credential-store";
 import { startDeviceFlow, pollForToken, revokeGrant, OAuthError } from "./device-flow";
 import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, patToken, isExpired, DEFAULT_BASE_URL } from "./token-source";
-import { parseClientName } from "../utils/args";
+import { parseClientName, parseScope } from "../utils/args";
 
 /** --logout 成功文案（client_wide 语义）。 */
 export const LOGOUT_SUCCESS_TEXT = "已撤销该客户端的授权；同一账号的其它设备需重新 --login";
@@ -42,7 +42,65 @@ export function loginKeepText(refreshExpiresIn: number): string {
   return "授权状态：已登录。只要持续使用，授权会自动保持有效；长期不使用后需要重新 --login。";
 }
 
-const DEFAULT_SCOPES = ["profile", "mcp:connect"];
+/**
+ * 本版本 CLI 期望的 scope 全集（**升级时在此追加，永不删减**）。
+ *
+ * 语义：实际申请的 scope = union(已有凭证的 scopes, 本全集)。
+ * - 只增不减 → 回退到旧版 CLI 重新登录不会把已获得的权限覆盖掉（多机防缩水）
+ * - 新增权限 → 老用户升级后重新 --login 即自动获得，不必先 --logout
+ *
+ * ⚠ scope 只在登录那一刻决定（服务端 Refresh 沿用 grant 的 scopes），所以升级
+ * 后**主动 --login 一次**即可生效，无需等 RT 过期、也无需重启 MCP 客户端。
+ */
+export const CLI_SCOPES = ["profile", "mcp:connect"];
+
+/**
+ * 计算本次 --login 要申请的 scope。
+ *
+ * 优先级：--scope 显式指定 > union(已有凭证 scopes, CLI_SCOPES)。
+ * union 是「只增不减」语义——既防多机回退缩水，又能让升级新增的权限自动生效。
+ */
+export function resolveLoginScopes(explicit: string[] | undefined, existing: string[] | undefined): string[] {
+  if (explicit && explicit.length > 0) return explicit;
+  return dedupeScopes([...(existing ?? []), ...CLI_SCOPES]);
+}
+
+export function dedupeScopes(input: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    const scope = raw.trim();
+    if (!scope || seen.has(scope)) continue;
+    seen.add(scope);
+    out.push(scope);
+  }
+  return out.sort();
+}
+
+/**
+ * scope 降级的兜底候选集。
+ *
+ * 触发条件：服务端不支持 CLI_SCOPES 里的新增权限（升级窗口期）。返回的候选必须
+ * 是「服务端一定认识」的子集——取已有凭证的 scopes（它们上一轮登录成功过），
+ * 再并上 old 只读最小集；显式 --scope 时不降级（用户意图明确，失败就该报错）。
+ *
+ * 返回 null 表示不降级（没有可回退的子集，或本来就是降级后的集合）。
+ */
+const LEGACY_MINIMAL_SCOPES = ["profile", "mcp:connect"];
+
+export function downgradeScopes(
+  attempted: string[],
+  existing: string[] | undefined,
+  explicit: string[] | undefined
+): string[] | null {
+  if (explicit && explicit.length > 0) return null;
+  const fallback = dedupeScopes([...(existing ?? []), ...LEGACY_MINIMAL_SCOPES]);
+  // 与本次尝试完全相同 → 降级没有意义，直接让原始错误冒出去
+  if (fallback.length === attempted.length && fallback.every((x, i) => x === attempted[i])) {
+    return null;
+  }
+  return fallback;
+}
 
 function nowUnix(): number {
   return Math.floor(Date.now() / 1000);
@@ -63,18 +121,32 @@ export async function runLogin(): Promise<number> {
   warnCredentialPermissionsIfWindows();
 
   const existing = loadCredential(baseUrl);
-  const scopes = existing?.scopes?.length ? existing.scopes : DEFAULT_SCOPES;
+  const explicitScope = parseScope();
+  let scopes = resolveLoginScopes(explicitScope, existing?.scopes);
 
   console.log("正在发起 MasterGo 设备授权…");
   let grant;
   try {
     grant = await startDeviceFlow(baseUrl, CLIENT_ID, scopes.join(" "));
   } catch (err) {
-    if (err instanceof OAuthError) {
-      console.error(`发起授权失败：${err.message}`);
-      return 1;
+    // 升级窗口期降级：CLI 已发版但服务端还没支持新 scope 时，/device/code
+    // 返回 invalid_scope（description 只说 "scope is not allowed"，不指出是哪个）。
+    // 回退到「已持有 + 旧版只读最小集」重试一次，让用户先能登录，并明确告知。
+    const fallback = downgradeScopes(scopes, existing?.scopes, explicitScope);
+    if (!(err instanceof OAuthError) || err.code !== "invalid_scope" || !fallback) {
+      if (err instanceof OAuthError) {
+        console.error(`发起授权失败：${err.message}`);
+        return 1;
+      }
+      throw err;
     }
-    throw err;
+    const dropped = scopes.filter((x) => !fallback.includes(x));
+    console.warn(
+      `提示：服务端暂不支持新权限（${dropped.join("、")}），已按 ${fallback.join(" ")} 登录。\n` +
+        "      待服务端升级后重新 --login 即可获得完整权限（无需重启 MCP 客户端）。"
+    );
+    scopes = fallback;
+    grant = await startDeviceFlow(baseUrl, CLIENT_ID, scopes.join(" "));
   }
 
   // read 登录打印 verification_uri_complete（一键直达）。
