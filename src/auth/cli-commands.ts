@@ -27,6 +27,13 @@ export const LOGOUT_SUCCESS_TEXT = "已撤销该客户端的授权；同一账�
 export const WRITE_NOT_AVAILABLE_TEXT = "写权限将在后续版本开放，当前仅支持只读授权。";
 /** 401 终态提示（禁止自动重授权——多设备互踢成环防护）。 */
 export const RELOGIN_HINT_TEXT = "可能已在其他设备重新授权，请重新 --login";
+/**
+ * 登录成功的「授权保持」说明。
+ * ⚠ 用户视角的「有效期」是授权关系（refresh token，滑动续期），不是 24h 的 access token。
+ * 曾经直白打印「access token 有效期至：<明天>」，多轮用户反馈被误读成「授权一天就过期」。
+ */
+export const LOGIN_KEEP_TEXT =
+  "授权状态：已登录。只要持续使用，授权会自动保持有效；长期不使用（约 30 天）后才需要重新 --login。";
 
 const DEFAULT_SCOPES = ["profile", "mcp:connect"];
 
@@ -105,7 +112,10 @@ export async function runLogin(): Promise<number> {
   await withCredentialLock(baseUrl, () => saveCredential(baseUrl, cred));
 
   console.log(`授权完成。scopes: ${scopes.join(" ")}`);
-  console.log(`access token 有效期至：${formatUnix(cred.expiresAt)}（到期前自动续期）`);
+  console.log(LOGIN_KEEP_TEXT);
+  console.log(
+    `凭证详情：当前 access token 约 24 小时轮换一次（${formatUnix(cred.expiresAt)} 前自动续期），无需任何手动操作。`
+  );
   console.log("凭证已保存，可直接启动 MCP server（无需再配置 token）。");
   return 0;
 }
@@ -168,12 +178,12 @@ export async function runStatus(online: boolean): Promise<number> {
   if (!cred) {
     console.log("本地凭证：无（OAuth 未登录）");
   } else {
-    const remaining = cred.expiresAt - nowUnix();
     console.log(`本地凭证：oauth_device（clientId: ${cred.clientId}）`);
     console.log(`scopes：${cred.scopes.join(" ")}`);
     console.log(
-      `access token 有效期至：${formatUnix(cred.expiresAt)}${isExpired(cred) ? "（已过期）" : `（剩余 ${Math.max(Math.floor(remaining / 60), 0)} 分钟）`}`
+      `凭证详情：access token 约 24h 轮换（${isExpired(cred) ? "当前已过期，将在下次请求时自动续期" : `${formatUnix(cred.expiresAt)} 前自动续期`}）`
     );
+    console.log("授权状态：已登录（持续使用自动保持有效）");
     console.log(`updatedAt：${cred.updatedAt}`);
   }
 

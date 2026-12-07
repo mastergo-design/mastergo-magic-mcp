@@ -30,6 +30,7 @@ import {
   LOGOUT_SUCCESS_TEXT,
   WRITE_NOT_AVAILABLE_TEXT,
   RELOGIN_HINT_TEXT,
+  LOGIN_KEEP_TEXT,
   runStatus,
 } from "../src/auth/cli-commands";
 
@@ -328,6 +329,16 @@ test("一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () =
   assert.ok(!RELOGIN_HINT_TEXT.includes("自动"), "401 提示不得包含自动重授权语义");
 });
 
+// 用户视角的「有效期」是授权关系（RT 滑动续期），不是 24h 的 access token。
+// 曾经直白打印「access token 有效期至：<明天>」被误读成「授权一天就过期」，
+// 这条红线防止文案退回去。
+test("登录保持文案不得以 access token 有效期代表授权有效期", () => {
+  assert.ok(LOGIN_KEEP_TEXT.includes("持续使用"), "必须表达「使用即保持」");
+  assert.ok(LOGIN_KEEP_TEXT.includes("30 天"), "必须给出真实的失效条件（RT 滑动 30 天）");
+  assert.ok(!LOGIN_KEEP_TEXT.includes("有效期至"), "禁止出现绝对过期时间表述");
+  assert.ok(!LOGIN_KEEP_TEXT.includes("24"), "登录保持说明里不得出现 24h（那是 access token 的事）");
+});
+
 // ---- --status 的「实际生效来源」与本地文件的对账 ----
 //
 // 背景（本地构建验证时发现）：原实现 --status 只打印「本地凭证是什么」，
@@ -382,7 +393,7 @@ test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注回退（不�
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /（已过期）/, "本地凭证块仍要如实显示文件状态");
+  assert.match(out, /当前已过期，将在下次请求时自动续期/, "本地凭证块仍要如实显示文件状态");
   assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
 });
 
