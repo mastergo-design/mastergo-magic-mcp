@@ -429,6 +429,37 @@ test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注回退（不�
   assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
 });
 
+test("--status：AT 过期（无 PAT）时明确「无需操作」而非吓人", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  saveCredential(BASE, makeCred({ expiresAt: now - 3600 })); // AT 已过期
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /access token 已到期，自动续期会在下次请求时完成，无需操作/, out);
+  assert.match(out, /授权状态：已登录/, out);
+  assert.ok(!/已失效（oauth_device）/.test(out.split("在线校验")[0]), "非 --online 模式不得出现「已失效」字样");
+});
+
+test("--status --online 失效文案带「无需重启」提示", async () => {
+  // 用本地 http server 探 401
+  const server = http.createServer((_req, res) => { res.statusCode = 401; res.end(); });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const url = `http://127.0.0.1:${port}`;
+    // 凭证按 hostHash 隔离：必须存到与 --url 相同的 host 下才能被读到
+    saveCredential(url, makeCred({ baseUrl: url, expiresAt: now + 3600 }));
+    process.argv = ["node", "mastergo-magic-mcp", "--status", "--online", `--url=${url}`];
+    const { code, out } = await captureStatus(true);
+    assert.equal(code, 1);
+    assert.match(out, /已失效（oauth_device）/);
+    assert.match(out, /重新登录后无需重启 MCP 客户端/, out);
+  } finally {
+    server.close();
+  }
+});
+
 test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
   saveCredential(BASE, makeCred());
   process.env.MASTERGO_MCP_AUTH = "pat";

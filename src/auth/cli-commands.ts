@@ -117,6 +117,15 @@ export async function runLogin(): Promise<number> {
     authSource: "oauth_device",
     updatedAt: new Date().toISOString(),
   };
+  // 覆盖提示：响应里没有稳定账号标识（user_id），无法区分「同账号续登」与
+  // 「换了账号」——凡是替换既有凭证（同一环境）都提示一行，避免静默覆盖。
+  // 覆盖是 client_wide 语义的一部分（旧授权已在服务端被本机新登录顶掉）。
+  // existing 是函数开头读过的（scope 粘性），无需重复读文件。
+  if (existing) {
+    console.log(
+      `提示：本环境已有授权（${formatUnix(Date.parse(existing.updatedAt) / 1000)} 登录），已被本次登录替换；旧授权在服务端已随 client_wide 语义失效。`
+    );
+  }
   await withCredentialLock(baseUrl, () => saveCredential(baseUrl, cred));
 
   console.log(`授权完成。scopes: ${scopes.join(" ")}`);
@@ -208,7 +217,8 @@ export async function runStatus(online: boolean): Promise<number> {
   console.log(`MASTERGO_MCP_AUTH：${mode}`);
   console.log(`PAT（MG_MCP_TOKEN/MASTERGO_API_TOKEN）：${patToken() ? "已配置" : "未配置"}`);
 
-  // 本地凭证块保持原样：诊断时要能看清「文件里是什么」与「实际用什么」的区别。
+  // 本地凭证块：区分「本地过期（RT 可自愈）」与「服务端确认无效（需重登）」——
+  // 两者处置不同：前者什么都不用做，后者才要 --login。
   if (!cred) {
     console.log("本地凭证：无（OAuth 未登录）");
   } else {
@@ -217,7 +227,13 @@ export async function runStatus(online: boolean): Promise<number> {
     console.log(
       `凭证详情：access token 约 24h 轮换（${isExpired(cred) ? "当前已过期，将在下次请求时自动续期" : `${formatUnix(cred.expiresAt)} 前自动续期`}）`
     );
-    console.log("授权状态：已登录（持续使用自动保持有效）");
+    // AT 过期 ≠ 登录失效：续期链路（临期主动刷新 / 401 触发刷新）会用 RT 换新票。
+    // 真正的「登录失效」只有 --online 探活才能确认——本地无法判定。
+    console.log(
+      isExpired(cred)
+        ? "授权状态：已登录（access token 已到期，自动续期会在下次请求时完成，无需操作）"
+        : "授权状态：已登录（持续使用自动保持有效）"
+    );
     console.log(`updatedAt：${cred.updatedAt}`);
   }
 
@@ -250,7 +266,7 @@ export async function runStatus(online: boolean): Promise<number> {
       const hint =
         resolved.source === "pat"
           ? "请在 MasterGo 个人设置 → 安全设置中更新令牌"
-          : RELOGIN_HINT_TEXT;
+          : `${RELOGIN_HINT_TEXT}（重新登录后无需重启 MCP 客户端）`;
       console.log(`在线校验：已失效（${sourceLabel}）——${hint}`);
       return 1;
     } else {

@@ -1,9 +1,37 @@
 import axios, { AxiosRequestConfig } from "axios";
 import { parseUrl, parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
-import { resolveAccessToken, maybeProactiveRefresh } from "../auth/token-source";
+import { resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens } from "../auth/token-source";
+import { create401RetryHandler } from "./api-401-retry";
+import { loadCredential } from "../auth/credential-store";
 import { applyToolPrefix } from "./tool-prefix";
 import https from "https";
 import { HttpsProxyAgent } from "https-proxy-agent";
+
+/**
+ * OAuth 凭证的 401 单次重试——逻辑在 ./api-401-retry（独立模块，可测），
+ * 这里只做 axios 接线：响应拦截器对全局 axios 生效，一处覆盖所有请求点。
+ */
+axios.interceptors.response.use(
+  (resp) => resp,
+  create401RetryHandler({
+    resolveCredential: (baseUrl) => {
+      const cred = resolveAccessToken(baseUrl);
+      return cred ? { token: cred.token, source: cred.source } : null;
+    },
+    forceRefresh: (baseUrl) => forceRefreshTokens(baseUrl).then((r) => r?.accessToken ?? null),
+    getBaseUrl: () => {
+      try {
+        return getBaseUrl();
+      } catch {
+        return "";
+      }
+    },
+    isCredentialExpired: (baseUrl) => {
+      const cred = loadCredential(baseUrl);
+      return !!cred && typeof cred.expiresAt === "number" && cred.expiresAt > 0 && cred.expiresAt <= Math.floor(Date.now() / 1000);
+    },
+  })
+);
 
 // Configure proxy from --proxy arg or HTTP_PROXY/HTTPS_PROXY env vars
 const proxyUrl =

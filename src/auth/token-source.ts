@@ -83,6 +83,35 @@ let refreshInFlight = false;
 let lastAttemptUnix = 0;
 
 /**
+ * 401 触发的强制续期（api.ts 响应拦截器调用）：绕过临期窗口判断直接换票。
+ * 与 maybeProactiveRefresh 共用锁与「锁内重读」逻辑；RT 轮换后另一进程会
+ * 放弃刷新（返回 null），本进程改用对方落盘的新票。
+ * 失败（RT 失效/撤销/网络）返回 null，调用方保持 401 原样。
+ */
+export async function forceRefreshTokens(baseUrl: string): Promise<{ accessToken: string } | null> {
+  try {
+    return await withCredentialLock(baseUrl, async () => {
+      // 锁内重读（可能已被另一进程刷过）：AT 未过期 → 直接用落盘的新票，
+      // 不再调 /refresh（避免无谓消耗 RT 单次使用权）。
+      const current = loadCredential(baseUrl);
+      if (!current) return null;
+      if (!isExpired(current)) return { accessToken: current.accessToken };
+      const next = await refreshTokens(baseUrl, CLIENT_ID, current.refreshToken);
+      saveCredential(baseUrl, {
+        ...current,
+        accessToken: next.access_token,
+        refreshToken: next.refresh_token,
+        expiresAt: Math.floor(Date.now() / 1000) + next.expires_in,
+        updatedAt: new Date().toISOString(),
+      });
+      return { accessToken: next.access_token };
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 临期主动刷新：access 过期前 5 分钟触发，锁内「重读 → 校验 RT 未变 → 刷新 → 落盘」。
  * fire-and-forget：失败静默（服务端 401 时客户端会看到明确报错，不在这里伪装）。
  * 进程内去重：并发请求只触发一次；30s 冷却防止失败后每请求重试打爆锁。
