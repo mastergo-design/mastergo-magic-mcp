@@ -70,6 +70,43 @@ npx -y @mastergo/magic-mcp --login
   - `--status` / `--status --online` — show login state; `--online` also verifies the credential against the server.
   - Re-login after revocation — no client restart needed; the next request picks up the new credentials automatically.
 
+**Already have a personal access token?** PAT keeps working exactly as before — nothing to migrate. If both exist, the OAuth credential wins; `MASTERGO_MCP_AUTH=pat` forces PAT-only. See [Token priority](#token-priority).
+
+#### How the credential stays valid
+
+Two different lifetimes are involved — this is the most common source of confusion:
+
+| | Access token | Authorization (refresh token) |
+|---|---|---|
+| Lifetime | ~24 hours | long (configurable per deployment, 30 days by default) |
+| What it means | a short-lived key attached to each request | how long your login survives **without being used** |
+| What you do | nothing — it renews itself | nothing, as long as you use the tool now and then |
+
+So "the access token expires in 24 hours" does **not** mean you log in every day. Every request picks up a fresh key automatically; only a long idle period (30 days by default) requires `--login` again. `--status` prints both:
+
+```
+凭证详情：access token 约 24h 轮换（12/8/2026, 4:19:17 PM 前自动续期）
+授权状态：已登录（持续使用自动保持有效）
+```
+
+If the access token happens to be past its time when you check, the same command says so without alarming you — the login is still fine:
+
+```
+凭证详情：access token 约 24h 轮换（当前已过期，将在下次请求时自动续期）
+授权状态：已登录（access token 已到期，自动续期会在下次请求时完成，无需操作）
+```
+
+#### If something looks wrong
+
+Run `--status --online` first — it tells you which credential is actually in effect and re-checks it against the server.
+
+| Symptom | Meaning | Fix |
+|---|---|---|
+| `授权状态：已到期` | The access token lapsed, but the login is still good | Do nothing — the next request renews it automatically |
+| `401` after weeks of not using it | The authorization itself expired (idle too long) | `--login` again |
+| `可能已在其他设备重新授权` | Logged in again on another machine — sessions are per account, not per device | `--login` on this machine to take it back |
+| `--online` says invalid but local looks fine | The server revoked or rotated the token | `--login` again |
+
 #### Upgrading to new permissions
 
 Permissions are fixed **at login time** — a credential keeps the scopes it was issued with, and token refresh does not widen them. So when a new version of this package can do more (for example, writing back to the canvas), an existing login does not pick that up automatically.
@@ -109,7 +146,20 @@ An explicit `--scope` is used as-is: there is no union and no fallback, so an un
 
 #### Token priority
 
-If both are present, the **OAuth credential file wins**; `MG_MCP_TOKEN` is only used when no valid OAuth credential exists (e.g. before the first `--login`). To force PAT-only (e.g. as a fallback when OAuth is unavailable), set `MASTERGO_MCP_AUTH=pat`. The `--status` command always shows which source is actually in effect.
+Three auth modes, selected by `MASTERGO_MCP_AUTH`:
+
+| Mode | Behaviour | When to use |
+|---|---|---|
+| `auto` (default) | OAuth credential file first; falls back to PAT when there is no valid credential (never logged in, or the credential expired) | Almost everyone |
+| `oauth` (alias `oauth_device`) | OAuth only — no PAT fallback | Policy: force the OAuth path |
+| `pat` | PAT only — OAuth credentials are ignored | Backing out to the old behaviour, or an automation account that must use a static token |
+
+Two things worth knowing about `auto`:
+
+- **An existing OAuth login wins over `MG_MCP_TOKEN`.** This is deliberate: a leftover `MG_MCP_TOKEN` in your shell must not silently override a login you just completed. Use `MASTERGO_MCP_AUTH=pat` if you really want the PAT.
+- **An expired OAuth credential falls back to PAT rather than failing.** If you have both and the login lapses, requests keep working — `--status` will show the PAT is in effect.
+
+`--status` always prints the source actually in effect (`实际生效来源`), so you never have to guess.
 
 ### Obtaining MG_MCP_TOKEN (Alternative: Personal Access Token)
 
@@ -138,6 +188,19 @@ If you prefer a static token (e.g. for headless CI where browser login is not po
 ```
 npx @mastergo/magic-mcp --token=YOUR_TOKEN [--url=API_URL] [--rule=RULE_NAME] [--proxy=PROXY_URL] [--format=FORMAT] [--header "Key: Value"] [--debug] [--no-rule] [--no-prefix]
 ```
+
+#### Login commands
+
+These run as one-off commands in a terminal — they do not start an MCP server:
+
+| Command | What it does |
+|---|---|
+| `--login` | Device-flow authorization: prints a link, you approve in the browser, credentials are saved locally. Re-running it also picks up new permissions (see [Upgrading to new permissions](#upgrading-to-new-permissions)) |
+| `--logout` | Revokes the authorization on the server and deletes local credentials. Note: this is per account, so other machines using the same account will need to log in again |
+| `--status` | Prints auth source, scopes, lifetime, and whether the login is still good |
+| `--status --online` | Same as `--status`, plus a live check against the server |
+
+`--login` accepts the same `--url` / `--proxy` / `--scope` options as the server command, so it works against private deployments and corporate proxies too.
 
 #### Parameters:
 
@@ -282,9 +345,9 @@ Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the brow
 }
 ```
 
-**Option 3: Using SSE (Streamable HTTP)**
+**Option 4: Remote server via Streamable HTTP (no local install)**
 
-No local installation required. The MCP server runs remotely and is accessed via SSE:
+The MCP server can also run remotely, so nothing is installed locally. This path takes a **static token only** — see the note below:
 
 ```json
 {
@@ -299,6 +362,10 @@ No local installation required. The MCP server runs remotely and is accessed via
   }
 }
 ```
+
+⚠ **This mode cannot use `--login`.** The token is a fixed string in your config, and the MCP client has no way to renew it — OAuth access tokens expire after ~24 hours, so the config would stop working within a day and require a manual edit. Use a personal access token here (see [Obtaining MG_MCP_TOKEN](#obtaining-mg_mcp_token-alternative-personal-access-token)).
+
+To get the automatic-renewal, no-token-in-config experience, use the local install (`Option 1`) with `--login` instead.
 
 ### cline Usage
 
@@ -353,6 +420,8 @@ Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the brow
   }
 }
 ```
+
+> **Only the local install (`Option 1`) supports `--login`.** The remote Streamable HTTP endpoint (`https://mastergo.com/mcp/xf/sse`) takes a static token in a config header and cannot renew it — use a personal access token there. See [Remote server via Streamable HTTP](#cursor-usage).
 
 ### Open Code Usage
 
