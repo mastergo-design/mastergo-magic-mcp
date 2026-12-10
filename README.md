@@ -56,6 +56,9 @@ Restore design, save as HTML file: https://{domain}/goto/{shortLink}
 
 No token needed. Run the login command once — a browser window opens, you approve, done:
 
+> **Using a remote endpoint (SSE / Streamable HTTP) instead of a local install?**
+> Jump to [Option 4: Remote server via Streamable HTTP](#option-4-remote-server-via-streamable-http-no-local-install) in your client's section below — it supports both automatic OAuth discovery (client-managed token) and a static token header.
+
 ```bash
 npx -y @mastergo/magic-mcp --login
 ```
@@ -161,6 +164,29 @@ Two things worth knowing about `auto`:
 
 `--status` always prints the source actually in effect (`实际生效来源`), so you never have to guess.
 
+#### Which environment am I talking to? (base URL resolution)
+
+The API base URL comes from a three-level waterfall — the first non-empty value wins:
+
+```ts
+process.env.API_BASE_URL || --url <argv> || "https://mastergo.com"
+```
+
+| Priority | Source | Typical use |
+|---|---|---|
+| 1 | `API_BASE_URL` environment variable | MCP client `env` configs, CI |
+| 2 | `--url <url>` / `--url=<url>` argument | Running the CLI by hand |
+| 3 | Default `https://mastergo.com` | SaaS production fallback |
+
+An empty string counts as unset and the waterfall continues.
+
+Two consequences worth knowing:
+
+- **Credentials are isolated per environment.** The credential file is `~/.config/mastergo-mcp/cred-<hash>.json` where `hash` = SHA-256 of the **host only** (scheme is ignored, port counts). So a staging deployment and production hold two independent logins. When checking a non-production login with `--status`, pass the same base URL (`API_BASE_URL=https://private.mastergo.com npx -y @mastergo/magic-mcp --status`, or `--url=...`), otherwise you are looking at the production credential and will see "本地凭证：无".
+- **For non-default environments, always set the base URL explicitly.** Without `API_BASE_URL` (and without `--url`) everything silently falls back to production. Naming your config entry "dev" in the MCP client does nothing — the env value is what decides.
+
+Note also that the auth layer (`--login` / `--status` / credential storage) passes the value through as-is, while the HTTP layer strips any path from it (requests always go to the origin). Keep the value to a bare origin (`https://<host>`, optionally with port) so both layers behave identically.
+
 ### Obtaining MG_MCP_TOKEN (Alternative: Personal Access Token)
 
 If you prefer a static token (e.g. for headless CI where browser login is not possible):
@@ -205,7 +231,7 @@ These run as one-off commands in a terminal — they do not start an MCP server:
 #### Parameters:
 
 - `--token=YOUR_TOKEN` (optional if logged in via `--login`): MasterGo API token for authentication. When both exist, the OAuth credential file takes priority — see [Token priority](#token-priority).
-- `--url=API_URL` (optional): API base URL, defaults to http://localhost:3000
+- `--url=API_URL` (optional): API base URL. Resolution order: `API_BASE_URL` env → `--url` argument → default `https://mastergo.com` (see [Which environment am I talking to?](#which-environment-am-i-talking-to-base-url-resolution))
 - `--rule=RULE_NAME` (optional): Add design rules to apply, can be used multiple times
 - `--proxy=PROXY_URL` (optional): HTTP/HTTPS proxy URL (e.g., `http://127.0.0.1:7890`), also supports `HTTPS_PROXY` / `HTTP_PROXY` environment variables
 - `--header "Key: Value"` (optional): Custom HTTP request header, can be used multiple times. **Quote the value** when it contains spaces. Custom headers override the defaults — including `Content-Type` and the auth token — so match the default key exactly when overriding. Also settable via the `MG_EXTRA_HEADERS` environment variable as a JSON object (e.g. `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`); CLI headers take precedence over env.
@@ -226,7 +252,7 @@ Alternatively, you can use environment variables instead of command line argumen
 
 - `MG_MCP_TOKEN` or `MASTERGO_API_TOKEN`: MasterGo API token (only used when no valid OAuth credential exists — see [Token priority](#token-priority))
 - `MASTERGO_MCP_AUTH`: Force a credential source — `auto` (default: OAuth credential file first, fall back to PAT) | `oauth` (OAuth only, no PAT fallback) | `pat` (PAT only, ignore OAuth credentials). Also accepts the legacy alias `MG_MCP_AUTH`.
-- `API_BASE_URL`: API base URL
+- `API_BASE_URL`: API base URL — same resolution as `--url` (env takes priority over the argument; default `https://mastergo.com`). Credentials are isolated per environment, see [Which environment am I talking to?](#which-environment-am-i-talking-to-base-url-resolution)
 - `RULES`: JSON array of rules (e.g., `'["rule1", "rule2"]'`)
 - `DEFAULT_FORMAT`: Default output format for design-data tools (`json` | `yaml` | `tree`); the `--format` argument and an explicit per-call `format` tool parameter take precedence.
 - `MG_NO_PREFIX`: Set to `1`/`true`/`yes` to register tools without the `mcp__` name prefix (the `--no-prefix` argument takes priority).
@@ -347,7 +373,26 @@ Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the brow
 
 **Option 4: Remote server via Streamable HTTP (no local install)**
 
-The MCP server can also run remotely, so nothing is installed locally. This path takes a **static token only** — see the note below:
+The MCP server can also run remotely, so nothing is installed locally.
+
+If your MCP client supports OAuth discovery (for example, newer Cursor or Claude Desktop versions), add the remote endpoint **without a token header**. The client sends an unauthenticated request, follows the server's `401` + `WWW-Authenticate: Bearer resource_metadata="..."` challenge to discover the authorization server, opens the browser authorization page, exchanges the authorization code, and automatically renews the access token with the refresh token:
+
+```json
+{
+  "mcpServers": {
+    "mastergo-magic-mcp": {
+      "type": "http",
+      "url": "https://mastergo.com/mcp/xf/sse"
+    }
+  }
+}
+```
+
+**Standard-client discovery is deployment/configuration dependent:** the protected-resource and authorization-server metadata declare the authorization-code flow only after the corresponding server capability is enabled for that environment. If your client does not start browser authorization, use one of the static-header forms below instead.
+
+> **Availability note:** the OAuth-discovery flow (no-token config) is currently verified on internal/staging deployments only. On the production SaaS (`mastergo.com`), the discovery endpoints are not yet enabled — use the static-header form below (a PAT is recommended) until discovery support ships there.
+
+If your MCP client does not support OAuth discovery, it cannot complete the browser flow itself. In that case provide a token statically in the `x-mg-useraccesstoken` header. A personal access token (PAT) is the recommended static credential because it does not have the OAuth access token's ~24-hour lifetime. An OAuth access token obtained through `--login` (`mgd-at-...`) also works in this header, but a client that cannot refresh it will stop working after ~24 hours until you replace the header value.
 
 ```json
 {
@@ -363,9 +408,8 @@ The MCP server can also run remotely, so nothing is installed locally. This path
 }
 ```
 
-⚠ **This mode cannot use `--login`.** The token is a fixed string in your config, and the MCP client has no way to renew it — OAuth access tokens expire after ~24 hours, so the config would stop working within a day and require a manual edit. Use a personal access token here (see [Obtaining MG_MCP_TOKEN](#obtaining-mg_mcp_token-alternative-personal-access-token)).
-
-To get the automatic-renewal, no-token-in-config experience, use the local install (`Option 1`) with `--login` instead.
+For the automatic-renewal, no-token-in-config experience with a client that does not perform OAuth discovery, use the local install (`Option 1`) with `--login`; the local CLI stores and refreshes its credential.
+See [Obtaining MG_MCP_TOKEN](#obtaining-mg_mcp_token-alternative-personal-access-token) for the PAT alternative.
 
 ### cline Usage
 
@@ -421,7 +465,8 @@ Run `npx -y @mastergo/magic-mcp --login` once in a terminal, approve in the brow
 }
 ```
 
-> **Only the local install (`Option 1`) supports `--login`.** The remote Streamable HTTP endpoint (`https://mastergo.com/mcp/xf/sse`) takes a static token in a config header and cannot renew it — use a personal access token there. See [Remote server via Streamable HTTP](#cursor-usage).
+> **Remote Streamable HTTP supports OAuth discovery in clients that implement it.** Add `https://mastergo.com/mcp/xf/sse` without a token header, and the client follows the server's OAuth discovery/authorization flow and refreshes the access token itself. For clients without OAuth discovery, use the static `x-mg-useraccesstoken` header described in [Remote server via Streamable HTTP](#option-4-remote-server-via-streamable-http-no-local-install); a PAT is recommended for a long-lived static credential, while an OAuth access token from `--login` works but expires in ~24 hours unless the client can refresh it. See [Remote server via Streamable HTTP](#option-4-remote-server-via-streamable-http-no-local-install).
+> **Availability note:** the discovery flow is currently verified on internal/staging deployments only; on production `mastergo.com` use the static-header form (PAT recommended).
 
 ### Open Code Usage
 
