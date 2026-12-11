@@ -20,6 +20,7 @@ import { GetExportListTool } from "./tools/get-export-list";
 import { parserArgs, getEffectiveHeaders, maskSensitiveHeaders, getCliCommand, hasFlag } from "./utils/args";
 import { runLogin, runLogout, runStatus, WRITE_NOT_AVAILABLE_TEXT } from "./auth/cli-commands";
 import { warnCredentialPermissionsIfWindows } from "./auth/credential-store";
+import { logStartupAuthNotice } from "./auth/auth-gate";
 import { normalizeFormat } from "./utils/format";
 import { setNoPrefix, applyToolPrefix, getNoPrefix } from "./utils/tool-prefix";
 import packageJson from "../package.json";
@@ -432,6 +433,10 @@ async function main() {
   new DownloadExportAssetsTool().register(server);
   new RenderLayersTool().register(server);
   new GetExportListTool().register(server);
+
+  // 启动时授权检查（stderr 一行，零网络）：让「Connected 但未登录」在启动日志
+  // 直接可见——stdio 连接成功只代表进程存活，不代表 OAuth 授权有效。
+  logStartupAuthNotice();
 
   server.connect(new StdioServerTransport());
 }
