@@ -17,7 +17,10 @@ import { ApplyDesignTool } from "./tools/apply-design";
 import { DownloadExportAssetsTool } from "./tools/download-export-assets";
 import { RenderLayersTool } from "./tools/render-layers";
 import { GetExportListTool } from "./tools/get-export-list";
-import { parserArgs, getEffectiveHeaders, maskSensitiveHeaders } from "./utils/args";
+import { parserArgs, getEffectiveHeaders, maskSensitiveHeaders, getCliCommand, hasFlag } from "./utils/args";
+import { runLogin, runLogout, runStatus, WRITE_NOT_AVAILABLE_TEXT } from "./auth/cli-commands";
+import { warnCredentialPermissionsIfWindows } from "./auth/credential-store";
+import { logStartupAuthNotice } from "./auth/auth-gate";
 import { normalizeFormat } from "./utils/format";
 import { setNoPrefix, applyToolPrefix, getNoPrefix } from "./utils/tool-prefix";
 import packageJson from "../package.json";
@@ -352,9 +355,26 @@ If any item above is unchecked, your HTML is INCOMPLETE. Fix it before outputtin
 - **CRITICAL — NEVER reuse an SVG from one section in another**: each icon position has its OWN \`svgShortKey\` (e.g. \`S0#5\`) in the DSL. A collapse/fold button icon is a DIFFERENT vector from a menu navigation arrow even if both look like arrows. You MUST use the exact \`svgShortKey\` from the PATH node where the icon appears — never use a svgShortKey from a different PATH node.
 `;
 
-function main() {
+async function main() {
   // Parse command line arguments and set environment variables
   const { token, baseUrl, rules, debug, noRule, noPrefix, proxy, format } = parserArgs();
+
+  // CLI 子命令路径（--login/--logout/--status）——不注册 MCP 工具、
+  // 不连 stdio transport，执行后按退出码结束进程。
+  const cliCommand = getCliCommand();
+  if (cliCommand) {
+    // 一期只读：写相关参数直接拒绝。
+    if (hasFlag("--with-write") || hasFlag("--read-only")) {
+      console.error(WRITE_NOT_AVAILABLE_TEXT);
+      process.exit(1);
+    }
+    warnCredentialPermissionsIfWindows();
+    let exitCode = 0;
+    if (cliCommand === "login") exitCode = await runLogin();
+    else if (cliCommand === "logout") exitCode = await runLogout();
+    else exitCode = await runStatus(hasFlag("--online"));
+    process.exit(exitCode);
+  }
 
   // `--no-prefix` / MG_NO_PREFIX: 注册无 `mcp__` 前缀的工具名（兼容 Grok Build 等客户端）。
   // 必须在任何工具注册 / 指令生成之前调用，保证工具名与指令文本一致。
@@ -414,7 +434,14 @@ function main() {
   new RenderLayersTool().register(server);
   new GetExportListTool().register(server);
 
+  // 启动时授权检查（stderr 一行，零网络）：让「Connected 但未登录」在启动日志
+  // 直接可见——stdio 连接成功只代表进程存活，不代表 OAuth 授权有效。
+  logStartupAuthNotice();
+
   server.connect(new StdioServerTransport());
 }
 
-main();
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { applyToolPrefix } from "../utils/tool-prefix";
+import { authGateErrorResult } from "../auth/auth-gate";
 
 /** 工具错误响应（isError + 文本化 error JSON），由未知参数守卫返回。 */
 export interface ToolErrorResult {
@@ -31,12 +32,27 @@ export abstract class BaseTool {
       },
       // 未知参数阻断（对全部工具统一生效）：在进入 execute 前校验入参键，
       // 命中即返回 isError 响应，不再静默忽略（见 guardUnknownParams 注释）。
+      // 鉴权闸门（auth_required）：未登录时在本地直接返回明确错误，不再放行到
+      // 服务端 401——--logout / 未 --login 后客户端的「Connected」只是 stdio
+      // 进程存活，第一次工具调用就应得到可操作的 --login 指引。
       (args: z.infer<typeof this.schema>) => {
         const guard = this.guardUnknownParams(args);
         if (guard) return Promise.resolve(guard);
+        if (this.requiresAuth()) {
+          const authError = authGateErrorResult();
+          if (authError) return Promise.resolve(authError);
+        }
         return this.execute(args);
       }
     );
+  }
+
+  /**
+   * 是否需要 MasterGo 授权（默认 true）。纯本地工具（如 version 自报）覆写为
+   * false 豁免闸门——它们不访问设计数据，未登录时也应能用。
+   */
+  protected requiresAuth(): boolean {
+    return true;
   }
 
   abstract execute(args: z.infer<typeof this.schema>): Promise<{

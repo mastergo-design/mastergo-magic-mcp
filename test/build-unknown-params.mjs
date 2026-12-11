@@ -36,6 +36,11 @@ const stubPlugin = {
       if (!args.importer.includes(path.join("src", "tools"))) return null;
       return { path: stub("api-stub.ts") };
     });
+    // 鉴权闸门顶替：该测试验证未知参数守卫，不沙箱 HOME——真实机器的登录状态
+    // 会让「known params reach execute」这类放行用例随机被闸门拦截。始终放行。
+    build.onResolve({ filter: /^\.\.\/auth\/auth-gate$/ }, () => ({
+      path: stub("auth-gate-stub.ts"),
+    }));
   },
 };
 

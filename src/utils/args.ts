@@ -88,6 +88,33 @@ function parseNoPrefix(): boolean | undefined {
   return undefined;
 }
 
+/**
+ * `--scope`（仅 --login 使用）：显式覆盖申请的 scope 列表。
+ * 支持 `--scope "profile mcp:connect"` 与 `--scope a,b`（空格/逗号分隔）。
+ *
+ * 不传则走 union(已有凭证 scopes, CLI_SCOPES) 语义——见 resolveLoginScopes。
+ * 显式指定的主要用途：降级排查、只申请只读、或服务端暂不支持新权限时绕过。
+ */
+export function parseScope(): string[] | undefined {
+  const args = getArgs();
+  for (let i = 0; i < args.length; i++) {
+    let raw: string | undefined;
+    if (args[i] === "--scope" && i + 1 < args.length) {
+      raw = args[i + 1];
+    } else if (args[i].startsWith("--scope=")) {
+      raw = args[i].slice("--scope=".length);
+    }
+    if (raw !== undefined) {
+      const scopes = raw
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      return scopes.length > 0 ? scopes : undefined;
+    }
+  }
+  return undefined;
+}
+
 function parseProxy(): string {
   const args = getArgs();
   let proxy = "";
@@ -284,6 +311,39 @@ function parseFormat(): string | undefined {
     }
   }
 
+  return undefined;
+}
+
+export type CliCommand = "login" | "logout" | "status";
+
+/**
+ * CLI 子命令识别：argv 含 --login / --logout / --status 时进入命令路径
+ * （不启动 MCP server），否则走既有 MCP server 模式。首个命中即返回。
+ */
+export function getCliCommand(): CliCommand | undefined {
+  for (const arg of getArgs()) {
+    if (arg === "--login") return "login";
+    if (arg === "--logout") return "logout";
+    if (arg === "--status") return "status";
+  }
+  return undefined;
+}
+
+/** 布尔参数通用探测（--online / --with-write / --read-only / --yes 等）。 */
+export function hasFlag(flag: string): boolean {
+  return getArgs().includes(flag);
+}
+
+/**
+ * `--client-name`（F25）：仅用于 --status 展示与多环境凭证的肉眼区分。
+ * 注意：它**改不了**授权页的 ClientName——授权页显示的是服务端注册表里的名字。
+ */
+export function parseClientName(): string | undefined {
+  const args = getArgs();
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--client-name" && i + 1 < args.length) return args[i + 1];
+    if (args[i].startsWith("--client-name=")) return args[i].slice("--client-name=".length);
+  }
   return undefined;
 }
 

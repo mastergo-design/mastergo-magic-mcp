@@ -15,6 +15,11 @@ export class GetVersionTool extends BaseTool {
 
   schema = z.object({});
 
+  /** 纯本地自报版本，不访问设计数据——豁免鉴权闸门，未登录也应可用。 */
+  protected requiresAuth(): boolean {
+    return false;
+  }
+
   async execute() {
     return {
       content: [

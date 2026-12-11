@@ -1,0 +1,605 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+
+import {
+  hostHash,
+  loadCredential,
+  saveCredential,
+  deleteCredential,
+  withCredentialLock,
+  LockTimeoutError,
+  CLIENT_ID,
+  CRED_SCHEMA_VERSION,
+  type CredentialFile,
+} from "../src/auth/credential-store";
+import {
+  startDeviceFlow,
+  pollForToken,
+  refreshTokens,
+  revokeGrant,
+  OAuthError,
+  type Poster,
+} from "../src/auth/device-flow";
+import { resolveAccessToken, resolveAuthMode } from "../src/auth/token-source";
+import {
+  LOGOUT_SUCCESS_TEXT,
+  WRITE_NOT_AVAILABLE_TEXT,
+  RELOGIN_HINT_TEXT,
+  loginKeepText,
+  CLI_SCOPES,
+  resolveLoginScopes,
+  dedupeScopes,
+  downgradeScopes,
+  runStatus,
+} from "../src/auth/cli-commands";
+
+// ---- 测试沙箱：HOME 指向临时目录，凭证读写不碰真实用户目录 ----
+
+const ORIG_HOME = process.env.HOME;
+const ORIG_ARGV = process.argv;
+const ORIG_ENV: Record<string, string | undefined> = {
+  MG_MCP_TOKEN: process.env.MG_MCP_TOKEN,
+  MASTERGO_API_TOKEN: process.env.MASTERGO_API_TOKEN,
+  MASTERGO_MCP_AUTH: process.env.MASTERGO_MCP_AUTH,
+  MG_MCP_AUTH: process.env.MG_MCP_AUTH,
+  API_BASE_URL: process.env.API_BASE_URL,
+};
+
+let sandboxHome = "";
+
+beforeEach(() => {
+  sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), "mg-auth-test-"));
+  process.env.HOME = sandboxHome;
+  delete process.env.MG_MCP_TOKEN;
+  delete process.env.MASTERGO_API_TOKEN;
+  delete process.env.MG_MCP_AUTH;
+  delete process.env.MASTERGO_MCP_AUTH;
+  delete process.env.API_BASE_URL;
+  process.argv = ["node", "mastergo-magic-mcp"]; // 清掉 --token 等 argv 残留
+});
+
+afterEach(() => {
+  process.env.HOME = ORIG_HOME;
+  process.argv = ORIG_ARGV;
+  for (const [k, v] of Object.entries(ORIG_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  fs.rmSync(sandboxHome, { recursive: true, force: true });
+});
+
+const BASE = "https://mastergo.com";
+const DEV = "https://dev.mastergo.example.com";
+
+function makeCred(overrides: Partial<CredentialFile> = {}): CredentialFile {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    version: CRED_SCHEMA_VERSION,
+    baseUrl: BASE,
+    clientId: CLIENT_ID,
+    accessToken: "mgd-at-test-access",
+    refreshToken: "mgd-rt-test-refresh",
+    scopes: ["profile", "mcp:connect"],
+    expiresAt: now + 3600,
+    authSource: "oauth_device",
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+// ---- credential-store ----
+
+test("hostHash: 同 host 稳定、异 host 不同（多环境凭证隔离）", () => {
+  assert.equal(hostHash(BASE), hostHash("https://mastergo.com/some/path"));
+  assert.notEqual(hostHash(BASE), hostHash(DEV));
+  assert.match(hostHash(BASE), /^[0-9a-f]{8}$/);
+});
+
+test("save/load: 原子写 + 读回一致；delete 后读不到", () => {
+  const cred = makeCred();
+  saveCredential(BASE, cred);
+  const loaded = loadCredential(BASE);
+  assert.ok(loaded);
+  assert.equal(loaded.accessToken, cred.accessToken);
+  assert.equal(loaded.scopes.join(" "), cred.scopes.join(" "));
+  assert.equal(loaded.clientId, CLIENT_ID);
+  // 0600 权限（POSIX）
+  if (process.platform !== "win32") {
+    const dir = fs.readdirSync(path.join(sandboxHome, ".config", "mastergo-mcp"));
+    assert.ok(dir.some((f) => f.startsWith(`cred-${hostHash(BASE)}`)), "凭证文件按 hostHash 命名");
+  }
+  deleteCredential(BASE);
+  assert.equal(loadCredential(BASE), null);
+});
+
+test("主文件损坏时回落 .bak 恢复", () => {
+  const cred = makeCred({ accessToken: "mgd-at-from-bak" });
+  saveCredential(BASE, cred);
+  // 第二次保存后主文件是 v2，.bak 是 v1 —— 手动把主文件写坏
+  saveCredential(BASE, makeCred({ accessToken: "mgd-at-from-main" }));
+  const dir = path.join(sandboxHome, ".config", "mastergo-mcp");
+  const credFile = path.join(dir, `cred-${hostHash(BASE)}.json`);
+  fs.writeFileSync(credFile, "{ this is not json");
+  const loaded = loadCredential(BASE);
+  assert.ok(loaded);
+  // .bak 保存的是「本次写入之前」的版本（from-bak），主文件损坏时用它恢复
+  assert.equal(loaded.accessToken, "mgd-at-from-bak", "应从 .bak 恢复上一版");
+});
+
+test("宿主锁：串行执行 + 超时抛 LockTimeoutError", async () => {
+  const order: string[] = [];
+  await withCredentialLock(BASE, async () => {
+    order.push("first-enter");
+    await new Promise((r) => setTimeout(r, 50));
+  });
+  await withCredentialLock(BASE, () => {
+    order.push("second-enter");
+  });
+  assert.deepEqual(order, ["first-enter", "second-enter"]);
+
+  // 持锁不释放 → 短超时的第二次获取应超时；deferred 控制释放时机
+  let releaseHeld!: () => void;
+  const held = withCredentialLock(
+    BASE,
+    () => new Promise<void>((resolve) => { releaseHeld = resolve; }),
+    { timeoutMs: 10_000 }
+  );
+  await assert.rejects(
+    () => withCredentialLock(BASE, async () => 1, { timeoutMs: 200 }),
+    LockTimeoutError
+  );
+  // 释放后可再获取
+  releaseHeld();
+  await held;
+  await withCredentialLock(BASE, () => 42, { timeoutMs: 200 });
+});
+
+// ---- token-source：凭证来源优先级 ----
+
+test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
+  assert.equal(resolveAuthMode(), "auto");
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
+  assert.equal(resolveAuthMode(), "oauth_device");
+  process.env.MASTERGO_MCP_AUTH = "nonsense";
+  assert.equal(resolveAuthMode(), "auto");
+});
+
+// 回归：文档口径是 MASTERGO_MCP_AUTH，曾实现误读 MG_MCP_AUTH，导致「按文档设的开关静默失效」。
+// 这条用例必须压在「变量名真的生效」上，而不是只测 resolveAuthMode 的返回值。
+test("开关变量名以 MASTERGO_MCP_AUTH 为准（回归：误读 MG_MCP_AUTH）", () => {
+  saveCredential(BASE, makeCred());          // 本地有有效 OAuth 凭证
+  process.env.MG_MCP_TOKEN = "mg_pat_present";
+
+  // 文档口径 =pat：必须忽略凭证文件，只走 PAT
+  process.env.MASTERGO_MCP_AUTH = "pat";
+  assert.equal(resolveAccessToken(BASE)?.source, "pat", "MASTERGO_MCP_AUTH=pat 必须真的生效");
+  delete process.env.MASTERGO_MCP_AUTH;
+
+  // 文档口径 =oauth：必须用凭证文件，不得回落 PAT
+  process.env.MASTERGO_MCP_AUTH = "oauth";
+  assert.equal(resolveAccessToken(BASE)?.source, "oauth_device", "MASTERGO_MCP_AUTH=oauth 必须真的生效");
+  delete process.env.MASTERGO_MCP_AUTH;
+
+  // 兼容别名 MG_MCP_AUTH 仍可识别
+  process.env.MG_MCP_AUTH = "pat";
+  assert.equal(resolveAccessToken(BASE)?.source, "pat", "MG_MCP_AUTH 兼容别名应保留");
+});
+
+test("=oauth：无凭证时必须返回 null（不得回落 PAT）", () => {
+  process.env.MASTERGO_MCP_AUTH = "oauth";
+  process.env.MG_MCP_TOKEN = "mg_pat_but_forbidden";
+  assert.equal(resolveAccessToken(BASE), null);
+  // oauth_device 同义值行为一致
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
+  assert.equal(resolveAccessToken(BASE), null);
+});
+
+// 锁定产品定稿（2026-12-06）：auto 下凭证文件优先，显式 MG_MCP_TOKEN 不覆盖。
+// 改成 env 优先会让 --login 被残留 env 静默盖掉（用户视角的「登录了没生效」）。
+test("auto：凭证文件优先于 PAT（显式 env 不覆盖）；过期凭证回落 PAT", () => {
+  saveCredential(BASE, makeCred());
+  process.env.MG_MCP_TOKEN = "mg_pat_token";
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.source, "oauth_device");
+  assert.equal(resolved.token, "mgd-at-test-access");
+
+  // 过期 → auto 回落 PAT
+  saveCredential(BASE, makeCred({ expiresAt: Math.floor(Date.now() / 1000) - 10 }));
+  const fallback = resolveAccessToken(BASE);
+  assert.ok(fallback);
+  assert.equal(fallback.source, "pat");
+  assert.equal(fallback.token, "mg_pat_token");
+});
+
+test("pat 模式：只有 PAT 生效（有凭证也不读）", () => {
+  process.env.MASTERGO_MCP_AUTH = "pat";
+  process.env.MG_MCP_TOKEN = "mg_pat_only";
+  saveCredential(BASE, makeCred());
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.source, "pat");
+});
+
+test("oauth_device 模式：无凭证返回 null（不回落 PAT）", () => {
+  process.env.MASTERGO_MCP_AUTH = "oauth_device";
+  process.env.MG_MCP_TOKEN = "mg_pat_ignored";
+  assert.equal(resolveAccessToken(BASE), null);
+});
+
+test("argv --token 仍作为 PAT 兜底（既有优先级不变）", () => {
+  process.argv = ["node", "mastergo-magic-mcp", "--token", "mg_argv_token"];
+  const resolved = resolveAccessToken(BASE);
+  assert.ok(resolved);
+  assert.equal(resolved.token, "mg_argv_token");
+});
+
+// ---- device-flow：轮询状态机（只看 body error，不看 HTTP status）----
+
+const okToken = {
+  access_token: "mgd-at-new",
+  refresh_token: "mgd-rt-new",
+  token_type: "Bearer",
+  expires_in: 86400,
+};
+
+function fakePoster(responses: Array<{ status: number; data: any }>): { poster: Poster; calls: () => number } {
+  let i = 0;
+  return {
+    poster: async () => responses[Math.min(i++, responses.length - 1)],
+    calls: () => i,
+  };
+}
+
+test("startDeviceFlow: 六要素解析 + interval 缺省 5s", async () => {
+  const { poster } = fakePoster([
+    { status: 200, data: { device_code: "dc", user_code: "ABCD-EFGH", verification_uri: "u", verification_uri_complete: "uc", expires_in: 600 } },
+  ]);
+  const grant = await startDeviceFlow(BASE, CLIENT_ID, "profile", poster);
+  assert.equal(grant.device_code, "dc");
+  assert.equal(grant.interval, 5, "interval 缺省 5s");
+});
+
+test("startDeviceFlow: 服务端错误 body → OAuthError", async () => {
+  const { poster } = fakePoster([{ status: 400, data: { error: "invalid_client", error_description: "x" } }]);
+  await assert.rejects(() => startDeviceFlow(BASE, "bad", "profile", poster), OAuthError);
+});
+
+// runLogin 的 scope 降级分支靠 err.code === "invalid_scope" 分诊——这个契约
+// 必须锁住：若服务端改成别的码名，降级会静默失效（用户看到原始报错，登不上）。
+test("startDeviceFlow: 服务端拒绝 scope 时抛 OAuthError(code=invalid_scope)", async () => {
+  const { poster } = fakePoster([
+    { status: 400, data: { error: "invalid_scope", error_description: "scope is not allowed" } },
+  ]);
+  await assert.rejects(
+    () => startDeviceFlow(BASE, CLIENT_ID, "profile mcp:write", poster),
+    (e: unknown) => e instanceof OAuthError && e.code === "invalid_scope"
+  );
+});
+
+test("authorization_pending（HTTP 400 包装）继续轮询直到成功", async () => {
+  const { poster } = fakePoster([
+    { status: 400, data: { error: "authorization_pending" } },
+    { status: 400, data: { error: "authorization_pending" } },
+    { status: 200, data: okToken },
+  ]);
+  const token = await pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: poster });
+  assert.equal(token.access_token, "mgd-at-new");
+});
+
+test("slow_down 按节奏继续、access_denied/expired_token/invalid_grant 终态抛错", async () => {
+  const slow = fakePoster([
+    { status: 400, data: { error: "slow_down" } },
+    { status: 200, data: okToken },
+  ]);
+  const t = await pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: slow.poster });
+  assert.equal(t.access_token, "mgd-at-new");
+
+  for (const [code, desc] of [
+    ["access_denied", "用户拒绝了授权"],
+    ["expired_token", ""],
+    ["invalid_grant", ""],
+  ] as const) {
+    const f = fakePoster([{ status: 400, data: { error: code, error_description: desc } }]);
+    await assert.rejects(
+      () => pollForToken(BASE, CLIENT_ID, "dc", { intervalSeconds: 0.01, post: f.poster }),
+      (err: unknown) => err instanceof OAuthError && err.code === code
+    );
+  }
+});
+
+test("refreshTokens: 成功轮换 / 失败抛 OAuthError", async () => {
+  const ok = fakePoster([{ status: 200, data: okToken }]);
+  const t = await refreshTokens(BASE, CLIENT_ID, "mgd-rt-old", ok.poster);
+  assert.equal(t.refresh_token, "mgd-rt-new");
+
+  const bad = fakePoster([{ status: 400, data: { error: "invalid_grant" } }]);
+  await assert.rejects(() => refreshTokens(BASE, CLIENT_ID, "mgd-rt-old", bad.poster), OAuthError);
+});
+
+test("revokeGrant: revoked:true 幂等成功 / 非 200 语义抛错（假撤销不允许）", async () => {
+  const ok = fakePoster([{ status: 200, data: { revoked: true, scope: "client_wide" } }]);
+  await revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", ok.poster);
+  await revokeGrant(BASE, CLIENT_ID, "mgd-rt-never-existed", ok.poster); // 幂等：不存在的 RT 也成功
+
+  const bad = fakePoster([{ status: 500, data: { error: "server_error" } }]);
+  await assert.rejects(() => revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", bad.poster), OAuthError);
+});
+
+// ---- 文案红线（client_wide / 禁止自动重授权）----
+
+test("文案红线：--logout 是 client_wide 语义，禁止「仅本设备」", () => {
+  assert.ok(LOGOUT_SUCCESS_TEXT.includes("同一账号的其它设备"), LOGOUT_SUCCESS_TEXT);
+  assert.ok(LOGOUT_SUCCESS_TEXT.includes("重新 --login"));
+  assert.ok(!LOGOUT_SUCCESS_TEXT.includes("仅本设备"), "不得出现「仅本设备」");
+});
+
+test("一期写能力拒绝文案 + 401 提示语（禁自动重授权）", () => {
+  assert.equal(WRITE_NOT_AVAILABLE_TEXT, "写权限将在后续版本开放，当前仅支持只读授权。");
+  assert.ok(RELOGIN_HINT_TEXT.includes("重新 --login"));
+  assert.ok(!RELOGIN_HINT_TEXT.includes("自动"), "401 提示不得包含自动重授权语义");
+});
+
+// 用户视角的「有效期」是授权关系（RT 滑动续期），不是 24h 的 access token。
+// 曾经直白打印「access token 有效期至：<明天>」被误读成「授权一天就过期」，
+// 这条红线防止文案退回去。
+test("--login 成功后的 MCP 配置引导：免 token、凭证优先说明、非默认环境带 --url", async () => {
+  // runLogin 需要 pollForToken 走网络；这里直接测导出的输出构造逻辑——
+  // 把 printMcpConfigHint 提为可导出以便测试（不影响行为）。
+  const { mcpConfigHint } = await import("../src/auth/cli-commands");
+
+  const def = mcpConfigHint("https://mastergo.com");
+  assert.ok(def.includes('"args": ["-y", "@mastergo/magic-mcp"]'), "默认环境不带 --url");
+  assert.ok(!def.includes("--url="), `默认环境不应出现 --url: ${def}`);
+  assert.ok(def.includes("无需任何 token"));
+  assert.ok(def.includes("~/.config/mastergo-mcp"));
+  assert.ok(def.includes("不要再填 MG_MCP_TOKEN"), "必须明确告知配置里不要再填 token");
+  assert.ok(def.includes("无需重启"), "必须告知重新登录后无需重启客户端");
+
+  const custom = mcpConfigHint("https://dev.mastergo.com");
+  assert.ok(custom.includes('"--url=https://dev.mastergo.com"'), "非默认环境要带 --url");
+});
+
+// ---- scope 语义：union 只增不减 + 降级兜底 ----
+// 背景：--login 原实现「沿用上次 scopes」，导致权限只能缩水不能升级
+// （新增 mcp:write 后老用户重新登录仍是只读）。改为 union(已有, CLI_SCOPES)。
+
+test("scope：首次登录 = CLI_SCOPES", () => {
+  assert.deepEqual(resolveLoginScopes(undefined, undefined), dedupeScopes(CLI_SCOPES));
+});
+
+test("scope：union 只增不减——已有只读 + 新全集含写 → 得到并集", () => {
+  const existing = ["profile", "mcp:connect"];
+  const next = resolveLoginScopes(undefined, existing);
+  assert.deepEqual(next, dedupeScopes([...existing, ...CLI_SCOPES]), "应为并集且去重排序");
+  for (const x of existing) assert.ok(next.includes(x), `不得丢掉已有 scope: ${x}`);
+});
+
+test("scope：旧版 CLI 重新登录不会缩水（已有 write 被保留）", () => {
+  // 模拟「某设备已通过新版拿到 mcp:write，用户回退到旧版 CLI 重新登录」
+  const existing = ["profile", "mcp:connect", "mcp:write"];
+  const next = resolveLoginScopes(undefined, existing);
+  assert.ok(next.includes("mcp:write"), "关键：已获得的权限不得被覆盖掉");
+  assert.ok(next.includes("mcp:connect"));
+});
+
+test("scope：--scope 显式指定优先于 union", () => {
+  const explicit = ["profile"];
+  assert.deepEqual(resolveLoginScopes(explicit, ["profile", "mcp:connect", "mcp:write"]), ["profile"]);
+  assert.deepEqual(resolveLoginScopes(["profile", "mcp:connect"], undefined), ["profile", "mcp:connect"]);
+});
+
+test("scope：dedupeScopes 去重 + 排序 + 丢弃空串", () => {
+  assert.deepEqual(dedupeScopes(["b", "a", "b", " ", ""]), ["a", "b"]);
+  assert.deepEqual(dedupeScopes([" profile ", "profile"]), ["profile"]);
+  assert.deepEqual(dedupeScopes([]), []);
+});
+
+test("scope 降级：服务端不支持新权限时回退到已有 + 只读最小集", () => {
+  // 升级窗口期：CLI 已要 mcp:write，但服务端还没发版
+  const attempted = ["mcp:connect", "mcp:write", "profile"];
+  const existing = ["profile", "mcp:connect"];
+  const fallback = downgradeScopes(attempted, existing, undefined);
+  assert.ok(fallback, "应给出降级候选");
+  assert.ok(!fallback!.includes("mcp:write"), "降级必须剔除服务端不认识的新权限");
+  assert.ok(fallback!.includes("mcp:connect"), "必须保留能登录的最小集");
+});
+
+test("scope 降级：首次登录（无已有凭证）也降级到只读最小集", () => {
+  const fallback = downgradeScopes(["mcp:connect", "mcp:write", "profile"], undefined, undefined);
+  assert.ok(fallback);
+  assert.ok(!fallback!.includes("mcp:write"));
+  assert.deepEqual(fallback, ["mcp:connect", "profile"]);
+});
+
+test("scope 降级：显式 --scope 时不降级（用户意图明确）", () => {
+  assert.equal(downgradeScopes(["mcp:write"], undefined, ["mcp:write"]), null);
+});
+
+test("scope 降级：无新权限可剔时不降级（避免无意义重试）", () => {
+  const same = dedupeScopes(["profile", "mcp:connect"]);
+  assert.equal(downgradeScopes(same, ["profile", "mcp:connect"], undefined), null, "回退集与尝试集相同则不该重试");
+});
+
+test("登录保持文案不得以 access token 有效期代表授权有效期", () => {
+  const t = loginKeepText(30 * 86400);
+  assert.ok(t.includes("持续使用"), "必须表达「使用即保持」");
+  assert.ok(t.includes("30 天"), "必须给出真实的失效条件（来自服务端 refresh_token_expires_in）");
+  assert.ok(!t.includes("有效期至"), "禁止出现绝对过期时间表述");
+  assert.ok(!t.includes("24"), "登录保持说明里不得出现 24h（那是 access token 的事）");
+});
+
+// 「约 N 天」必须跟随服务端 refresh_token_expires_in，不得硬编码：
+// 运维把 oauth.device.refresh_token_ttl 调成 90 天后，文案应说 90 天。
+test("登录保持文案的天数来自服务端 TTL（动态，非硬编码）", () => {
+  assert.match(loginKeepText(30 * 86400), /约 30 天/);
+  assert.match(loginKeepText(90 * 86400), /约 90 天/, "90 天配置必须如实展示");
+  assert.match(loginKeepText(365 * 86400), /约 365 天/);
+  // 旧版本服务端缺省（0/undefined）→ 模糊表述，不得出现任何拍脑袋数字
+  const fallback = loginKeepText(0);
+  assert.ok(fallback.includes("长期不使用"), "缺省时用模糊表述");
+  assert.ok(!/\d+ 天/.test(fallback), `缺省时不得出现具体天数: ${fallback}`);
+  // 不足 2 天按模糊表述（避免「约 0 天」）
+  assert.ok(!/\d+ 天/.test(loginKeepText(3600)), "超短 TTL 也走模糊表述");
+});
+
+// ---- --status 的「实际生效来源」与本地文件的对账 ----
+//
+// 背景（本地构建验证时发现）：原实现 --status 只打印「本地凭证是什么」，
+// 不打印「实际会用哪张票」；--status --online 更是固定拿本地凭证去探活，
+// 于是 auto 模式下「OAuth 凭证过期 + PAT 可用」会误报「已失效」——
+// 而 MCP server 实际是通的。这几条用例锁住对账口径。
+
+async function captureStatus(online: boolean): Promise<{ code: number; out: string }> {
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(args.map((a) => String(a)).join(" "));
+  };
+  try {
+    const code = await runStatus(online);
+    return { code, out: lines.join("\n") };
+  } finally {
+    console.log = origLog;
+  }
+}
+
+test("--status：无凭证时显式说「实际生效来源：无」并给指引", async () => {
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：无/, out);
+  assert.match(out, /如需使用授权登录/);
+  assert.match(out, /本地凭证：无/);
+});
+
+test("--status：仅 PAT 时实际生效来源=PAT（auto 模式）", async () => {
+  process.env.MG_MCP_TOKEN = "pat-for-status-test";
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：PAT/);
+});
+
+test("--status：有效 OAuth 凭证时实际生效来源=oauth_device", async () => {
+  saveCredential(BASE, makeCred());
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /实际生效来源：oauth_device/);
+});
+
+test("--status：凭证过期 + PAT 可用 → 来源=PAT 且标注回退（不得只说凭证已过期）", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  saveCredential(BASE, makeCred({ expiresAt: now - 3600 }));
+  process.env.MG_MCP_TOKEN = "pat-after-expiry";
+
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /当前已过期，将在下次请求时自动续期/, "本地凭证块仍要如实显示文件状态");
+  assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
+});
+
+test("--status：AT 过期（无 PAT）时明确「无需操作」而非吓人", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  saveCredential(BASE, makeCred({ expiresAt: now - 3600 })); // AT 已过期
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /access token 已到期，自动续期会在下次请求时完成，无需操作/, out);
+  assert.match(out, /授权状态：已登录/, out);
+  assert.ok(!/已失效（oauth_device）/.test(out.split("在线校验")[0]), "非 --online 模式不得出现「已失效」字样");
+});
+
+test("--status --online 失效文案带「无需重启」提示", async () => {
+  // 用本地 http server 探 401
+  const server = http.createServer((_req, res) => { res.statusCode = 401; res.end(); });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const url = `http://127.0.0.1:${port}`;
+    // 凭证按 hostHash 隔离：必须存到与 --url 相同的 host 下才能被读到
+    saveCredential(url, makeCred({ baseUrl: url, expiresAt: now + 3600 }));
+    process.argv = ["node", "mastergo-magic-mcp", "--status", "--online", `--url=${url}`];
+    const { code, out } = await captureStatus(true);
+    assert.equal(code, 1);
+    assert.match(out, /已失效（oauth_device）/);
+    assert.match(out, /重新登录后无需重启 MCP 客户端/, out);
+  } finally {
+    server.close();
+  }
+});
+
+test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
+  saveCredential(BASE, makeCred());
+  process.env.MASTERGO_MCP_AUTH = "pat";
+  process.env.MG_MCP_TOKEN = "pat-forced";
+  process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
+  const { code, out } = await captureStatus(false);
+  assert.equal(code, 0);
+  assert.match(out, /MASTERGO_MCP_AUTH：pat/);
+  assert.match(out, /实际生效来源：PAT$/m, "pat 模式下即便凭证有效也只认 PAT");
+});
+
+test("--status --online：探活必须用「生效中的票」，不能拿过期 OAuth 凭证下结论", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const seenAuth: string[] = [];
+  const server = http.createServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization || ""));
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ code: 401, msg: "unauthorized" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const local = `http://127.0.0.1:${port}`;
+
+  try {
+    // 本地凭证已过期，但 PAT 可用（auto 模式会回落 PAT）——这正是原实现误报的场景。
+    saveCredential(local, makeCred({ baseUrl: local, expiresAt: now - 3600 }));
+    process.env.MG_MCP_TOKEN = "pat-after-expiry";
+    process.argv = ["node", "mastergo-magic-mcp", `--url=${local}`];
+
+    const { code, out } = await captureStatus(true);
+
+    assert.deepEqual(seenAuth, ["Bearer pat-after-expiry"], "探活必须用 PAT，不能用过期 OAuth 凭证");
+    assert.equal(code, 1);
+    assert.match(out, /实际生效来源：PAT（本地 OAuth 凭证已过期，按优先级回退）/, out);
+    assert.match(out, /在线校验：已失效（PAT）/, out);
+    assert.ok(!/已失效（oauth_device）/.test(out), "不得把过期凭证当生效凭证下失效结论");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("--status --online：生效凭证有效时输出「有效（来源）」并 exit 0", async () => {
+  const seenAuth: string[] = [];
+  const server = http.createServer((req, res) => {
+    seenAuth.push(String(req.headers.authorization || ""));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ code: 0, data: { id: 1 } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const local = `http://127.0.0.1:${port}`;
+
+  try {
+    saveCredential(local, makeCred({ baseUrl: local, accessToken: "mgd-at-good" }));
+    process.argv = ["node", "mastergo-magic-mcp", `--url=${local}`];
+
+    const { code, out } = await captureStatus(true);
+
+    assert.deepEqual(seenAuth, ["Bearer mgd-at-good"]);
+    assert.equal(code, 0);
+    assert.match(out, /实际生效来源：oauth_device/);
+    assert.match(out, /在线校验：有效（oauth_device）/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

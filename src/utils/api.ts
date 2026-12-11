@@ -1,8 +1,37 @@
 import axios, { AxiosRequestConfig } from "axios";
-import { parseToken, parseUrl, parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
+import { parseUrl, parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
+import { resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens } from "../auth/token-source";
+import { create401RetryHandler } from "./api-401-retry";
+import { loadCredential } from "../auth/credential-store";
 import { applyToolPrefix } from "./tool-prefix";
 import https from "https";
 import { HttpsProxyAgent } from "https-proxy-agent";
+
+/**
+ * OAuth 凭证的 401 单次重试——逻辑在 ./api-401-retry（独立模块，可测），
+ * 这里只做 axios 接线：响应拦截器对全局 axios 生效，一处覆盖所有请求点。
+ */
+axios.interceptors.response.use(
+  (resp) => resp,
+  create401RetryHandler({
+    resolveCredential: (baseUrl) => {
+      const cred = resolveAccessToken(baseUrl);
+      return cred ? { token: cred.token, source: cred.source } : null;
+    },
+    forceRefresh: (baseUrl) => forceRefreshTokens(baseUrl).then((r) => r?.accessToken ?? null),
+    getBaseUrl: () => {
+      try {
+        return getBaseUrl();
+      } catch {
+        return "";
+      }
+    },
+    isCredentialExpired: (baseUrl) => {
+      const cred = loadCredential(baseUrl);
+      return !!cred && typeof cred.expiresAt === "number" && cred.expiresAt > 0 && cred.expiresAt <= Math.floor(Date.now() / 1000);
+    },
+  })
+);
 
 // Configure proxy from --proxy arg or HTTP_PROXY/HTTPS_PROXY env vars
 const proxyUrl =
@@ -243,11 +272,6 @@ export interface CodeResponse {
   [key: string]: any;
 }
 
-// Memoized: the header set is fixed at process boot (token env/argv + MG_EXTRA_HEADERS),
-// and this is called on every HTTP request. Callers spread the result into a new object,
-// so returning the shared cached reference is safe from mutation.
-let _commonHeaderCache: Record<string, string> | null = null;
-
 /**
  * 客户端自报身份：User-Agent 与 X-MG-Client，供服务端做来源统计。
  *
@@ -257,8 +281,40 @@ let _commonHeaderCache: Record<string, string> | null = null;
  * 数据驱动地推进 PAT 退役（P3 五步渐退）。
  *
  * 安全约束：自报头可被任何调用方伪造，仅用于服务端日志分析与统计，
- * 不构成鉴权或限流豁免依据（与 E8-S1「IP 类元数据不可信」同源原则）。
+ * 不构成鉴权或限流豁免依据（IP 类元数据不可信原则）。
  */
+// 静态头缓存：Content-Type/Accept/UA/自报头/自定义头在进程启动后不变，memo 安全。
+// ⚠ `X-MG-UserAccessToken` **不在**缓存里——OAuth 模式下 refresh 会轮换 token，
+// boot memo 会导致刷新后仍带旧 token（401 循环直到重启）。鉴权头每次请求现场求值。
+let _staticHeaderCache: Record<string, string> | null = null;
+
+function getStaticHeaders(): Record<string, string> {
+  if (_staticHeaderCache) return _staticHeaderCache;
+  _staticHeaderCache = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}${HOST_SUFFIX}`,
+    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}${HOST_SUFFIX}`,
+    ...getEffectiveHeaders(),
+  };
+  return _staticHeaderCache;
+}
+
+// 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
+export const getCommonHeader = (): Record<string, string> => {
+  const headers = { ...getStaticHeaders() };
+  // 每次请求求值鉴权 token（OAuth 凭证文件优先，回落 PAT）。
+  // 临期（<5min）时 fire-and-forget 触发主动续期，下一次请求即带新 token。
+  try {
+    const baseUrl = getBaseUrl();
+    maybeProactiveRefresh(baseUrl);
+    const resolved = resolveAccessToken(baseUrl);
+    if (resolved?.token) headers["X-MG-UserAccessToken"] = resolved.token;
+  } catch {
+    // baseUrl 未配置等场景：与旧行为一致——不带鉴权头，由服务端返回明确错误
+  }
+  return headers;
+};
 // 与 src/index.ts 的 McpServer version 同源（esbuild resolveJsonModule 打包）。
 import packageJson from "../../package.json";
 import { getHostInfo } from "./host-detect";
@@ -327,21 +383,6 @@ const HOST_SUFFIX = (() => {
   }
   return "";
 })();
-
-// 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
-export const getCommonHeader = (): Record<string, string> => {
-  if (_commonHeaderCache) return _commonHeaderCache;
-  _commonHeaderCache = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}${HOST_SUFFIX}`,
-    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}${HOST_SUFFIX}`,
-    "X-MG-UserAccessToken":
-      process.env.MG_MCP_TOKEN || process.env.MASTERGO_API_TOKEN || parseToken(),
-    ...getEffectiveHeaders(),
-  };
-  return _commonHeaderCache;
-};
 
 // Memoized: the base URL is fixed at process boot (API_BASE_URL env / --url argv)
 // and this is called on every HTTP request. A parse failure is NOT cached, so the

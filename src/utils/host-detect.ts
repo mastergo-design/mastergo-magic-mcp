@@ -26,7 +26,7 @@ import { execFileSync } from "node:child_process";
  *   纯观测能力，任何情况下都不该影响 MCP 主流程。
  * - **父进程可能不是宿主**：若用户经 shell 包装（`sh -c "npx ..."`、nvm、
  *   pnpm exec）启动，ppid 是 shell 而非 IDE。此时返回 null 而不是猜。
- * - **自报值可伪造**，与服务端既有约定一致（E8-S1）：仅用于统计，
+ * - **自报值可伪造**：仅用于统计，
  *   不构成任何鉴权/限流依据。
  * - Windows 用 `wmic`/`tasklist`，macOS/Linux 用 `ps`；命令缺失或超时
  *   （50ms 硬上限）都走 null 分支。
