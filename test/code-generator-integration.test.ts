@@ -1,0 +1,114 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { GetCodeGeneratorTool } from "../src/tools/get-code-generator";
+import { integrationFixtures, integrationCalls, resetIntegrationFixtures } from "./stubs/api-stub";
+
+// TC-C：getCodeGenerator 集成测试（api-stub 顶替 ../utils/api，见 build-integration.mjs）。
+// 覆盖：android-xml 确定性落盘（shape/svg 直写 + 图片下载失败登记）、
+// rootPath 拒绝、LLM 路引导、旧服务端 404 降级提示。
+
+function parse(resp: any): any {
+  assert.equal(resp.content.length, 1);
+  assert.equal(resp.content[0].type, "text");
+  return JSON.parse(resp.content[0].text);
+}
+
+function tmpProject(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mg-codegen-it-"));
+  // Android 工程形态：res/layout 预先存在（工具应写 layout 而非 drawable 根下）
+  fs.mkdirSync(path.join(dir, "res", "layout"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "res", "drawable"), { recursive: true });
+  return dir;
+}
+
+const RENDER_FIXTURE = {
+  xml: '<ScrollView><LinearLayout><TextView android:text="Hi"/></LinearLayout></ScrollView>',
+  shape: { "shape_ab12.xml": '<shape><corners android:radius="12dp"/></shape>' },
+  svg: {},
+  img: {},
+  resources: {
+    svg: { "icon_arrow.svg": '<svg viewBox="0 0 24 24"><path d="M1 1"/></svg>' },
+    img: { "banner.png": "https://127.0.0.1/should-be-blocked.png" },
+    shape: { "shape_ab12.xml": '<shape><corners android:radius="12dp"/></shape>' },
+  },
+  warnings: [],
+  stats: { convertMs: 1, svgCount: 1, imgCount: 1 },
+};
+
+test("TC-C01 android-xml 全链路落盘：layout + drawable(shape/svg) + manifest，图片被 SSRF 拦截登记 failed", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = RENDER_FIXTURE;
+  const root = tmpProject();
+
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root,
+    fileId: "123",
+    layerId: "802:1",
+    target: "android-xml",
+  });
+  const out = parse(resp);
+  assert.equal(out.files.layoutXml, path.join(root, "res", "layout", "802_1.xml"));
+  assert.ok(fs.existsSync(out.files.layoutXml));
+  assert.ok(fs.readFileSync(out.files.layoutXml, "utf8").includes("android:text"));
+  // shape / svg 直写 drawable
+  assert.ok(fs.existsSync(path.join(root, "res", "drawable", "shape_ab12.xml")));
+  assert.ok(fs.existsSync(path.join(root, "res", "drawable", "icon_arrow.svg")));
+  // SSRF：127.0.0.1 被 isAllowedHttpUrl 拦截 → failed 登记，不静默成功
+  assert.equal(out.assetSummary.failed, 1);
+  assert.equal(out.failedAssets.length, 1);
+  assert.ok(fs.existsSync(out.files.assetManifest));
+  const manifest = JSON.parse(fs.readFileSync(out.files.assetManifest, "utf8"));
+  assert.equal(manifest.target, "android-xml");
+  assert.ok(integrationCalls.some((c) => c.method === "renderCode" && (c as any).target === "android-xml"));
+});
+
+test("TC-C03 rootPath 相对路径被拒", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = RENDER_FIXTURE;
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: "relative/project",
+    fileId: "123",
+    layerId: "802:1",
+    target: "android-xml",
+  });
+  assert.equal(resp.isError, true);
+  const out = parse(resp);
+  assert.equal(out.error, "Invalid rootPath");
+});
+
+test("TC-C04 LLM 路（compose）返回引导而非静默失败", async () => {
+  resetIntegrationFixtures();
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root,
+    fileId: "123",
+    layerId: "802:1",
+    target: "android-compose",
+  });
+  const out = parse(resp);
+  assert.ok(out.message.includes("android-compose"));
+  assert.ok(out.message.includes("kotlin"));
+  assert.ok(fs.existsSync(out.files.assetManifest));
+  // 不应调 renderCode
+  assert.equal(integrationCalls.some((c) => c.method === "renderCode"), false);
+});
+
+test("TC-C05 旧服务端 404 → 明确升级提示", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCodeError = new Error("render-code API not available on this server. Please update frontend-mcp-server to the latest version to enable deterministic Android code generation.");
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root,
+    fileId: "123",
+    layerId: "802:1",
+    target: "android-xml",
+  });
+  assert.equal(resp.isError, true);
+  const out = parse(resp);
+  assert.ok(out.error.includes("renderCode failed:"));
+  assert.ok(out.hint.includes("upgrade frontend-mcp-server"));
+});

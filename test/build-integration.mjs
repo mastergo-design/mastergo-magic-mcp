@@ -53,6 +53,7 @@ const integrationEntries = [
   "page-restore-integration.test.ts",
   "export-asset-integration.test.ts",
   "render-layers-integration.test.ts",
+  "code-generator-integration.test.ts",
 ];
 
 const result = await esbuild.build({
