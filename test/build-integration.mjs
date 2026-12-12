@@ -64,6 +64,9 @@ const result = await esbuild.build({
   outdir: path.join(pkgRoot, ".test"),
   outExtension: { ".js": ".cjs" },
   plugins: [stubPlugin],
+  // 工具模块会 import markdown 规范（如 get-code-generator 的三端 workflow md），
+  // 与 build.js / build-unknown-params.mjs 同口径用 text loader 内联。
+  loader: { ".md": "text", ".json": "json" },
   logLevel: "warning",
 });
 

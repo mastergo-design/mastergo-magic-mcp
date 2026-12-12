@@ -7,6 +7,9 @@ import { BaseTool } from "./base-tool";
 import { httpUtilInstance } from "../utils/api";
 import { toolName, applyToolPrefix } from "../utils/tool-prefix";
 import { isWritableWorkspaceRoot, sanitizeFileName, isAllowedHttpUrl } from "../utils/security";
+import composeWorkflow from "../markdown/android-compose-workflow.md";
+import swiftuiWorkflow from "../markdown/ios-swiftui-workflow.md";
+import uikitWorkflow from "../markdown/ios-uikit-workflow.md";
 
 /**
  * 参数化代码生成编排（工单 14200 Stage4）。
@@ -16,9 +19,8 @@ import { isWritableWorkspaceRoot, sanitizeFileName, isAllowedHttpUrl } from "../
  *   资源落盘到 res/drawable（shape/svg 直写文件，img 下载后落盘并回写 XML 引用），
  *   写 assets-manifest.json，LLM 只做命名/结构润色，不改布局语义。
  * - 其余 target（android-compose/ios-swiftui/ios-uikit）：LLM 生成路径（Stage5）：
- *   本工具负责资源管线 + 规范投递 + applyDesign 转义路由（kotlin/swift）。
- *   Stage4 先落 android-xml；其余 target 返回结构化提示（走 section 工作流 + 对应
- *   targetLang 的 applyDesign），待 Stage5 规范就绪后逐个放行。
+ *   本工具取 style JSON 落盘为组件 spec、投递对应端薄规范 md，并回 rules 引导
+ *   section 工作流 + 对应 targetLang（kotlin/swift）的 applyDesign 收尾。
  * - flutter/component：历史别名（见 get-flutter-workflow / get-component-workflow），
  *   工具名不变、行为不变，不经本工具。
  */
@@ -27,7 +29,7 @@ const CODE_GENERATOR_TOOL_DESCRIPTION = `
 Generate native client code from a MasterGo design layer for a chosen target platform.
 Targets:
 - "android-xml": DETERMINISTIC. Calls the server render pipeline (DSL → JsonDom → Android XML); returns layout XML plus shape drawables and image/vector resources, persisted into your Android project (res/drawable). Use this when the user asks for Android XML / Android layout code. Do NOT hand-write the XML from DSL JSON — call this tool.
-- "android-compose" / "ios-swiftui" / "ios-uikit": LLM-generated code path with platform specs (placeholder escaping via applyDesign targetLang kotlin/swift). Stage-gated: returns guidance until specs land.
+- "android-compose" / "ios-swiftui" / "ios-uikit": LLM-generated code path. This tool writes the platform spec + component JSON into .mastergo/ and returns rules; then follow getDesignSections → generate code → applyDesign with targetLang kotlin/swift.
 You must provide an absolute rootPath of the target project (Android app module root or iOS project root).
 When Android XML / Compose / iOS code is mentioned, actively call this tool with the matching target.
 `;
@@ -162,13 +164,36 @@ export class GetCodeGeneratorTool extends BaseTool {
     const featureDirName = sanitizeFileName(featureName ?? "", "") || sanitizeFileName(effectiveLayerId, "render");
 
     // ---------------------------------------------------------------------
-    // android-* / ios-* LLM 路径（Stage5）：Stage4 先给结构化引导，不静默失败。
+    // android-* / ios-* LLM 路径（Stage5）：取 style JSON + 投递薄规范，
+    // LLM 按规范写代码，最后用对应 targetLang 的 applyDesign 确定性回填。
     // ---------------------------------------------------------------------
     if (target !== "android-xml") {
       const lang = target === "android-compose" ? "kotlin" : "swift";
-      // 资源目录仍落盘占位 manifest，便于 Stage5 接管时续跑。
+      const workflowText =
+        target === "android-compose" ? composeWorkflow : target === "ios-swiftui" ? swiftuiWorkflow : uikitWorkflow;
       const baseDir = path.resolve(rootPath, ".mastergo");
       ensureDir(baseDir);
+
+      // 组件 spec：style JSON（与 flutter 工具同源；只读，不改写 URL —— 资源落盘由
+      // LLM 按规范执行，manifest 汇总阶段记录）。
+      let componentName = featureDirName;
+      let specWritten = false;
+      try {
+        const jsonData = await httpUtilInstance.getComponentStyleJson(fileId, effectiveLayerId, sourceLayerId);
+        const rootNode = Array.isArray(jsonData) ? jsonData[0] : undefined;
+        if (rootNode) {
+          componentName = sanitizeFileName(String(rootNode.name ?? ""), "") || featureDirName;
+          fs.writeFileSync(path.join(baseDir, `${componentName}.json`), JSON.stringify(rootNode, null, 2));
+          specWritten = true;
+        }
+      } catch (e: any) {
+        warnings.push(`getComponentStyleJson failed (${e?.message ?? String(e)}); fall back to getDesignSections DSL.`);
+      }
+
+      const workflowFilePath = path.join(baseDir, spec.specFile);
+      if (!fs.existsSync(workflowFilePath)) fs.writeFileSync(workflowFilePath, workflowText);
+      const componentSpecPath = specWritten ? path.join(baseDir, `${componentName}.json`) : null;
+
       const manifestPath = path.join(baseDir, "assets-manifest.json");
       fs.writeFileSync(
         manifestPath,
@@ -177,8 +202,9 @@ export class GetCodeGeneratorTool extends BaseTool {
             fileId,
             layerId: effectiveLayerId,
             target,
+            featureName: featureDirName,
             generatedAt: new Date().toISOString(),
-            status: "spec-pending",
+            status: specWritten ? "spec-ready" : "spec-fallback-sections",
             summary: { discovered: 0, downloaded: 0, skipped: 0, failed: 0 },
             assets: [],
           },
@@ -191,11 +217,21 @@ export class GetCodeGeneratorTool extends BaseTool {
           {
             type: "text" as const,
             text: JSON.stringify({
-              files: { assetManifest: manifestPath },
-              message: `Target '${target}' uses the LLM-generated path. Follow the section workflow (getDesignSections → generate ${target} code → applyDesign with targetLang "${lang}"). Deterministic android-xml is available via target "android-xml".`,
+              files: {
+                workflow: workflowFilePath,
+                componentSpec: componentSpecPath,
+                assetManifest: manifestPath,
+              },
+              message: applyToolPrefix(
+                `Target '${target}' ready. Follow the workflow at ${workflowFilePath}, then the section workflow (getDesignSections → generate ${target} code → applyDesign with targetLang "${lang}", outDir = your code output dir). Deterministic android-xml is available via target "android-xml".`,
+              ),
               rules: [
-                `Place @@SVG:{svgShortKey}@@ placeholders inside double-quoted string literals for ${target} (e.g. Text("@@TEXT@@")), then call applyDesign with targetLang: "${lang}".`,
-                `Resource directory convention: ${spec.resourceDir}/${featureDirName}/.`,
+                `Read the spec at ${workflowFilePath} carefully before writing code (mapping, placeholder placement, validation checklist).`,
+                componentSpecPath
+                  ? `Component spec JSON at ${componentSpecPath} holds the style tree; also fetch section DSLs via getDesignSections for layout/icon/text fidelity.`
+                  : `Component spec unavailable; use getDesignSections DSL as the source of truth.`,
+                `Place @@SVG:{svgShortKey}@@ / T{si}|{nodeId} placeholders inside double-quoted string literals for ${target} (e.g. Text("@@TEXT@@")), then call applyDesign with targetLang: "${lang}".`,
+                `Resource directory convention: ${spec.resourceDir}/${featureDirName}/. Download image resources there and reference them by asset name.`,
               ],
               warnings,
             }),

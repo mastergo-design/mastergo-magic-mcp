@@ -80,8 +80,9 @@ test("TC-C03 rootPath 相对路径被拒", async () => {
   assert.equal(out.error, "Invalid rootPath");
 });
 
-test("TC-C04 LLM 路（compose）返回引导而非静默失败", async () => {
+test("TC-C04 LLM 路（compose）投递规范 + 组件 spec，不调 renderCode", async () => {
   resetIntegrationFixtures();
+  integrationFixtures.componentStyleJson = [{ id: "802:1", name: "HeroCard", type: "FRAME", children: [] }];
   const root = tmpProject();
   const resp: any = await new GetCodeGeneratorTool().execute({
     rootPath: root,
@@ -92,9 +93,29 @@ test("TC-C04 LLM 路（compose）返回引导而非静默失败", async () => {
   const out = parse(resp);
   assert.ok(out.message.includes("android-compose"));
   assert.ok(out.message.includes("kotlin"));
+  assert.ok(fs.existsSync(out.files.workflow), "workflow md written");
+  assert.ok(fs.readFileSync(out.files.workflow, "utf8").includes("Android Compose"));
+  assert.ok(out.files.componentSpec && fs.existsSync(out.files.componentSpec), "component spec written");
   assert.ok(fs.existsSync(out.files.assetManifest));
-  // 不应调 renderCode
   assert.equal(integrationCalls.some((c) => c.method === "renderCode"), false);
+  assert.equal(integrationCalls.some((c) => c.method === "getComponentStyleJson"), true);
+});
+
+test("TC-C06 LLM 路 style 取数失败时降级 sections 且不崩", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.componentStyleJson = undefined;
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root,
+    fileId: "123",
+    layerId: "802:1",
+    target: "ios-swiftui",
+  });
+  const out = parse(resp);
+  assert.ok(out.message.includes("ios-swiftui"));
+  assert.ok(out.message.includes("swift"));
+  assert.ok(fs.existsSync(out.files.workflow));
+  assert.equal(out.files.componentSpec, null);
 });
 
 test("TC-C05 旧服务端 404 → 明确升级提示", async () => {
