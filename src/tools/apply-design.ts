@@ -28,6 +28,8 @@ PLACEHOLDER FORMATS:
 The server escapes the injected data according to the \`targetLang\` parameter:
 - \`html\` (default, also for Vue templates): place the placeholder in element content (\`<span>@@SVG:S0#0@@</span>\`, \`<p>T3|1:2</p>\`). SVG is inserted as-is; long text is HTML-escaped (& < >).
 - \`dart\` (Flutter): place the placeholder inside a single-quoted string literal (\`SvgPicture.string('@@SVG:S0#0@@')\`, \`Text('T3|1:2')\`). SVG/text are escaped for that string (\\ ' newline). Pass \`targetLang: "dart"\`.
+- \`kotlin\` (Android Compose): place the placeholder inside a double-quoted string literal (\`Text("T3|1:2")\`). Escaped for that string (\\ " $ newline). Pass \`targetLang: "kotlin"\`.
+- \`swift\` (iOS SwiftUI/UIKit): place the placeholder inside a double-quoted string literal (\`Text("T3|1:2")\`). Escaped for that string (\\ " newline). Pass \`targetLang: "swift"\`.
 Pick targetLang to match the code you generated, and place placeholders in that language's standard position shown above.
 
 You can provide either:
@@ -87,10 +89,10 @@ export class ApplyDesignTool extends BaseTool {
         "Output file name (default: 'index.html'). Include extension. Example: 'snmp-agent.html'."
       ),
     targetLang: z
-      .enum(["html", "dart"])
+      .enum(["html", "dart", "kotlin", "swift"])
       .optional()
       .describe(
-        "Target language of the generated code, decides placeholder escaping. 'html' (default, also for Vue): SVG inserted as-is into element content, long text HTML-escaped. 'dart' (Flutter): SVG/text escaped for single-quoted string literals (SvgPicture.string('...'), Text('...'))."
+        "Target language of the generated code, decides placeholder escaping. 'html' (default, also for Vue): SVG inserted as-is into element content, long text HTML-escaped. 'dart' (Flutter): SVG/text escaped for single-quoted string literals (SvgPicture.string('...'), Text('...')). 'kotlin' (Android Compose) / 'swift' (iOS): escaped for double-quoted string literals (Text(\"...\"))."
       ),
   });
 

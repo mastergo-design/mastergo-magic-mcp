@@ -931,12 +931,45 @@ const createHttpUtil = () => {
      *
      * 必须在 getDesignSections 拉取所有 section 之后调用（svgCache/textCache 由 section 工作流填充）。
      */
+    /**
+     * 确定性代码生成（工单 14200 Stage3/4）：调服务端 POST /mcp/render-code，
+     * 返回 {xml, shape, svg, img, resources, warnings}。服务端未升级时 404 →
+     * 明确提示升级 frontend-mcp-server（与 applyDesign 404 口径一致）。
+     */
+    async renderCode(params: {
+      fileId: string;
+      layerId?: string;
+      sourceLayerId?: string;
+      target: "android-xml";
+    }): Promise<any> {
+      try {
+        const response = await axios.post(
+          `${getBaseUrl()}/mcp/render-code`,
+          {
+            fileId: params.fileId,
+            ...(params.layerId ? { layerId: params.layerId } : {}),
+            ...(params.sourceLayerId ? { sourceLayerId: params.sourceLayerId } : {}),
+            target: params.target,
+          },
+          { timeout: 120000, headers: getCommonHeader() },
+        );
+        return response.data;
+      } catch (err: any) {
+        if (err.response?.status === 404) {
+          throw new Error(
+            `render-code API not available on this server. Please update frontend-mcp-server to the latest version to enable deterministic Android code generation.`
+          );
+        }
+        throw err;
+      }
+    },
+
     async applyDesign(
       code: string,
       fileId: string,
       layerId: string,
       sourceLayerId?: string,
-      targetLang?: "html" | "dart"
+      targetLang?: "html" | "dart" | "kotlin" | "swift"
     ): Promise<ApplyDesignResponse> {
       try {
         const response = await axios.post(

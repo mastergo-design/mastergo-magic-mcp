@@ -9,6 +9,7 @@ import { GetComponentLinkTool } from "./tools/get-component-link";
 import { GetMetaTool } from "./tools/get-meta";
 import { GetComponentWorkflowTool } from "./tools/get-component-workflow";
 import { GetFlutterWorkflowTool } from "./tools/get-flutter-workflow";
+import { GetCodeGeneratorTool } from "./tools/get-code-generator";
 import { GetVersionTool } from "./tools/get-version";
 import { GetDesignSectionsTool } from "./tools/get-design-sections";
 import { GetPageLayersTool } from "./tools/get-page-layers";
@@ -408,6 +409,7 @@ function main() {
   new GetMetaTool().register(server);
   new GetComponentWorkflowTool().register(server);
   new GetFlutterWorkflowTool().register(server);
+  new GetCodeGeneratorTool().register(server);
   new ExtractSvgTool().register(server);
   new ApplyDesignTool().register(server);
   new DownloadExportAssetsTool().register(server);
