@@ -337,13 +337,10 @@ export class GetCodeGeneratorTool extends BaseTool {
       }
     });
 
-    // 资源引用回写：XML 里占位文件名 → 本地 drawable 名（文件名本身已对齐时为空操作）
-    let xml: string = rendered.xml;
-    for (const [from, to] of urlToLocal) {
-      void from;
-      void to;
-    }
-    // shape/svg 引用已在渲染侧生成 @drawable/<name>；图片 src 为资源名，落盘名即引用名，无需改写。
+    // 资源引用：shape/svg 已在渲染侧生成 @drawable/<name>；图片 src 为资源名，
+    // 落盘名即引用名，无需回写（urlToLocal 仅供 manifest 对账）。
+    void urlToLocal;
+    const xml: string = rendered.xml;
     for (const w of rendered.warnings ?? []) warnings.push(String(w));
 
     const xmlFileName = `${featureDirName}.xml`;
