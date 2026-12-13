@@ -133,3 +133,60 @@ test("TC-C05 旧服务端 404 → 明确升级提示", async () => {
   assert.ok(out.error.includes("renderCode failed:"));
   assert.ok(out.hint.includes("upgrade frontend-mcp-server"));
 });
+
+test("TC-C07 android-xml 空 XML 响应 → 明确错误不写假文件", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = { xml: "   ", shape: {}, resources: { svg: {}, img: {} }, warnings: ["w1"] };
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "802:1", target: "android-xml",
+  });
+  assert.equal(resp.isError, true);
+  const out = parse(resp);
+  assert.ok(out.error.includes("No Android XML"));
+  assert.deepEqual(out.warnings, ["w1"]);
+  assert.equal(fs.existsSync(path.join(root, "res", "layout", "802_1.xml")), false);
+});
+
+test("TC-C08 android-xml 自定义 featureName 落 res/layout（drawable 先行建 res/，回退分支实际不可达）", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = { ...RENDER_FIXTURE, resources: { svg: {}, img: {}, shape: {} } };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mg-codegen-nores-"));
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "802:1", target: "android-xml", featureName: "MyFeature",
+  });
+  const out = parse(resp);
+  // 实现先 ensureDir(res/drawable) 建出 res/，故 layout 分支恒命中（回退同级分支为防御性死代码）；
+  // 本用例锁住真实行为：自定义 featureName 决定文件名且落在 res/layout。
+  assert.equal(out.files.layoutXml, path.join(root, "res", "layout", "MyFeature.xml"));
+  assert.ok(fs.existsSync(out.files.layoutXml));
+});
+
+test("TC-C09 ios-uikit LLM 路投递 UIKit 规范", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.componentStyleJson = [{ id: "802:1", name: "Panel", type: "FRAME", children: [] }];
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "802:1", target: "ios-uikit",
+  });
+  const out = parse(resp);
+  assert.ok(out.message.includes("ios-uikit"));
+  assert.ok(out.message.includes("swift"));
+  assert.ok(fs.readFileSync(out.files.workflow, "utf8").includes("UIKit"));
+  assert.ok(out.files.componentSpec && fs.existsSync(out.files.componentSpec));
+});
+
+test("TC-C10 featureName 路径穿越被 sanitize 压平", async () => {
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = { ...RENDER_FIXTURE, resources: { svg: {}, img: {}, shape: {} } };
+  const root = tmpProject();
+  const resp: any = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "802:1", target: "android-xml",
+    featureName: "../../evil",
+  });
+  const out = parse(resp);
+  // sanitize 后只剩安全词，不逃逸出 res/layout
+  assert.ok(!out.files.layoutXml.includes(".."));
+  assert.ok(out.files.layoutXml.startsWith(path.join(root, "res")));
+  assert.ok(fs.existsSync(out.files.layoutXml));
+});
