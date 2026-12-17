@@ -52,30 +52,61 @@ MCP 服务连接成功后，可以在 AI 对话中使用以下提示词：
 
 ### 使用 OAuth 登录（推荐）
 
-在终端运行 `npx -y @mastergo/magic-mcp --login`，按提示在浏览器完成授权。默认服务地址为 `https://mastergo.com`。自托管部署请将以下示例中的 `mg.example.com` 换成实际主机名，登录和启动服务时使用相同的地址。
+#### 本地 stdio
+
+使用 Node.js 20 或更高版本。在运行 MCP 客户端的同一台机器、同一系统用户下执行以下命令，打开终端打印的链接，在浏览器中确认授权。
 
 ```bash
-npx -y @mastergo/magic-mcp --login --url=https://mg.example.com
-npx -y @mastergo/magic-mcp --status --url=https://mg.example.com
+npx -y @mastergo/magic-mcp --login
+npx -y @mastergo/magic-mcp --status --online
 ```
 
-以 Trae 本地 stdio 为例，以下配置只使用 OAuth。连接官方服务时可以移除 `--url` 参数。
+官方服务默认使用 `https://mastergo.com`。以下配置适用于使用 `mcpServers` 的本地客户端，包括 Trae、Cursor 和 Cline。
 
 ```json
 {
   "mcpServers": {
     "mastergo-magic-mcp": {
       "command": "npx",
-      "args": ["-y", "@mastergo/magic-mcp", "--url=https://mg.example.com"],
+      "args": ["-y", "@mastergo/magic-mcp"],
       "env": { "MASTERGO_MCP_AUTH": "oauth" }
     }
   }
 }
 ```
 
-未登录时仍能连接和列出工具。调用设计数据工具会返回 `auth_required`，按提示在终端登录后可直接重试，无需重启 Trae。访问令牌到期后，工具请求会尝试续期。若授权已失效，请重新登录。
+自托管部署请把 `mg.example.com` 替换为实际主机名。登录、检查状态和客户端的 `args` 中都要加上同一个 `--url=https://mg.example.com`。如果设置了 `API_BASE_URL`，它优先于 `--url`。
+
+#### 从静态令牌迁移
+
+1. 确认本地 MCP 服务已升级到支持 OAuth 的版本。使用默认 `auto` 模式时，可以先保留旧配置。如果指定了 `MASTERGO_MCP_AUTH=token`，请先改为 `auto` 或 `oauth` 并重新加载服务。
+2. 执行上面的登录和在线检查命令，确认实际生效来源为 `oauth_device`。终端和客户端要使用相同的服务地址和鉴权模式。
+3. 在客户端用 `getDsl` 读取一个有权限的图层，确认返回了设计数据。仅看到客户端已连接和工具列表，还无法确认授权有效。
+4. 验证成功后移除 `--token`、`MG_MCP_TOKEN`、`MASTERGO_API_TOKEN` 和手动配置的鉴权请求头。重新加载配置，再读一次图层。若要避免退出登录后再次使用残留的静态令牌，可指定 `MASTERGO_MCP_AUTH=oauth`。
+
+同一系统用户下，多个本地客户端共享同一主机的登录。正常续期会保留缓存，重新登录会隔离之前的缓存。登录本身无需重启客户端。执行 `--logout` 会撤销授权，其他设备上的同一账号使用此 CLI 时也可能需要重新登录。
+
+| 情况 | 处理方式 |
+|---|---|
+| 未登录或授权已失效 | 按工具返回的提示运行 `--login`，然后重试 |
+| 访问令牌过期 | 工具请求会尝试续期。`--status --online` 只检查当前令牌，不触发续期 |
+| 暂时无法续期 | 稍后重试，检查网络与本地凭证目录。续期失败不会自动改用静态令牌 |
+| 权限不足 | 检查当前账号对文件的访问权限和授权范围 |
+
+#### 远程 OAuth
+
+支持 OAuth 自动发现的客户端可以直接使用 Streamable HTTP，无需运行本地 `--login`。移除远程配置中的静态鉴权头，通过客户端发起浏览器授权，再调用数据工具验证。
+
+| 客户端 | 官方服务地址 |
+|---|---|
+| Cursor、Cline、WorkBuddy、Claude Code、Claude Desktop、Open Code | `https://mastergo.com/mcp/xf/sse` |
+| Trae CN | `https://mastergo.com/mcp/xf/stream` |
+
+Trae CN 的部分版本会把以 `/sse` 结尾的地址识别为旧版 SSE。更换地址后需重新授权。
 
 ### 获取 MG_MCP_TOKEN（兼容已有配置）
+
+尚未支持 OAuth 的自托管部署，以及无法完成浏览器授权的自动化任务，可暂时保留静态令牌。静态令牌将在后续版本下线。需要明确固定为静态令牌时，设置 `MASTERGO_MCP_AUTH=token`。
 
 1. 访问 https://mastergo.com
 2. 进入个人设置
@@ -107,7 +138,7 @@ npx @mastergo/magic-mcp [--token=YOUR_TOKEN] [--url=API_URL] [--rule=RULE_NAME] 
 - `--url=API_URL`（可选）指定 API 基础地址，优先级为 `API_BASE_URL`、`--url`、默认值 `https://mastergo.com`。
 - `--rule=RULE_NAME` (可选): 添加要应用的设计规则，可多次使用
 - `--proxy=PROXY_URL` (可选): HTTP/HTTPS 代理地址（如 `http://127.0.0.1:7890`），也支持 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量
-- `--header "Key: Value"` (可选): 自定义 HTTP 请求头，可多次使用。值含空格时**必须加引号**。自定义头会覆盖默认头（含 `Content-Type` 和鉴权 token），覆盖时请与默认 key 完全一致。也可通过 `MG_EXTRA_HEADERS` 环境变量以 JSON 对象形式设置（如 `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`）；命令行传入的头优先级更高。
+- `--header "Key: Value"` (可选): 自定义 HTTP 请求头，可多次使用。值含空格时**必须加引号**。使用 OAuth 时请移除自定义鉴权头。也可通过 `MG_EXTRA_HEADERS` 环境变量以 JSON 对象形式设置（如 `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`）；命令行传入的头优先级更高。
 - `--format=FORMAT` (可选): 设计数据工具的默认输出格式 —— 取值 `json`（默认）、`yaml`、`tree`。工具调用时显式传入的 `format` 参数优先级更高。也可通过 `DEFAULT_FORMAT` 环境变量设置。
 - `--debug` (可选): 启用调试模式，提供详细错误信息
 - `--no-rule` (可选): 禁用默认规则
@@ -116,7 +147,7 @@ npx @mastergo/magic-mcp [--token=YOUR_TOKEN] [--url=API_URL] [--rule=RULE_NAME] 
 你也可以使用空格分隔的参数格式:
 
 ```
-npx @mastergo/magic-mcp --token YOUR_TOKEN --url API_URL --rule RULE_NAME --proxy PROXY_URL --format FORMAT --header "Key: Value" --debug
+npx @mastergo/magic-mcp --url API_URL --rule RULE_NAME --proxy PROXY_URL --format FORMAT --header "Key: Value" --debug
 ```
 
 #### 环境变量
@@ -160,8 +191,7 @@ Restore design, use tree format: https://{domain}/file/{fileId}?layer_id={layerI
 
 1. 访问 [Smithery 市场](https://smithery.ai/server/master/mastergo-magic-mcp-smithery)
 2. 选择你的 MCP 客户端（如 Claude Desktop、Cursor 等）
-4. one-click install 打开对应客户端，弹出tools&mcp 点击install
-5. connect->open->optional setting中填入token->connect
+3. 按提示完成安装，确认使用的是本地服务还是远程连接，再按上文选择登录方式。
 
 ### LINGMA 使用方法
 
@@ -177,7 +207,7 @@ Restore design, use tree format: https://{domain}/file/{fileId}?layer_id={layerI
 
 <img src="https://github.com/mastergo-design/mastergo-magic-mcp/blob/main/images/image-20250507174840456.png" alt="image-20250507174840456" style="zoom:25%;" />
 
-安装完成后，需要回到 [MCP Servers], 并编辑我们的mcp服务，将自己的mastergo token 替换上去
+安装完成后，回到 MCP Servers 检查启动命令。使用本地服务时，按上文登录并去掉示例中的令牌占位符。
 
 <img src="https://github.com/mastergo-design/mastergo-magic-mcp/blob/main/images/image-20250507175005364.png" alt="image-20250507175005364" style="zoom:25%;" />
 
@@ -189,7 +219,7 @@ Restore design, use tree format: https://{domain}/file/{fileId}?layer_id={layerI
 
 Cursor Mcp 使用指南参考：https://docs.cursor.com/context/model-context-protocol#using-mcp-tools-in-agent
 
-您可以使用命令行参数或环境变量来配置 MCP 服务：
+本地服务优先使用上面的 OAuth 配置。以下两种静态令牌写法仅用于兼容已有配置。
 
 **方式一：使用命令行参数**
 
@@ -227,57 +257,33 @@ Cursor Mcp 使用指南参考：https://docs.cursor.com/context/model-context-pr
 }
 ```
 
-**方式三：使用 SSE（Streamable HTTP）**
+**远程 OAuth（Streamable HTTP）**
 
-无需本地安装，MCP 服务在远端运行，通过 SSE 访问：
+无需本地安装。添加服务后，按客户端提示完成授权。
 
 ```json
 {
   "mcpServers": {
     "mastergo-magic-mcp": {
       "type": "http",
+      "url": "https://mastergo.com/mcp/xf/sse"
+    }
+  }
+}
+```
+
+### Cline 使用方法
+
+本地服务沿用上面的 stdio 配置。远程服务在 MCP 面板添加，或在 `cline_mcp_settings.json` 中使用以下配置。
+
+```json
+{
+  "mcpServers": {
+    "mastergo-magic-mcp": {
+      "type": "streamableHttp",
       "url": "https://mastergo.com/mcp/xf/sse",
-      "headers": {
-        "x-mg-useraccesstoken": "<YOUR_TOKEN>"
-      }
-    }
-  }
-}
-```
-
-### cline 使用方法
-
-**方式一：使用命令行参数**
-
-```json
-{
-  "mcpServers": {
-    "@master/mastergo-magic-mcp": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@mastergo/magic-mcp",
-        "--token=<YOUR_TOKEN>",
-        "--url=https://mastergo.com"
-      ],
-      "env": {}
-    }
-  }
-}
-```
-
-**方式二：使用环境变量**
-
-```json
-{
-  "mcpServers": {
-    "@master/mastergo-magic-mcp": {
-      "command": "npx",
-      "args": ["-y", "@mastergo/magic-mcp"],
-      "env": {
-        "MG_MCP_TOKEN": "<YOUR_TOKEN>",
-        "API_BASE_URL": "https://mastergo.com"
-      }
+      "disabled": false,
+      "autoApprove": []
     }
   }
 }
@@ -285,7 +291,7 @@ Cursor Mcp 使用指南参考：https://docs.cursor.com/context/model-context-pr
 
 ### Open Code 使用方法
 
-Open Code 使用 `mcp` 配置块，通过 `type: "local"` 和 `command` 数组来配置：
+先在终端完成 OAuth 登录。Open Code 使用 `mcp` 配置块，通过 `type: "local"` 和 `command` 数组来配置：
 
 ```json
 {
@@ -295,9 +301,7 @@ Open Code 使用 `mcp` 配置块，通过 `type: "local"` 和 `command` 数组�
       "command": [
         "npx",
         "-y",
-        "@mastergo/magic-mcp",
-        "--token=<YOUR_TOKEN>",
-        "--url=https://mastergo.com"
+        "@mastergo/magic-mcp"
       ],
       "environment": {
         "NPM_CONFIG_REGISTRY": "https://registry.npmjs.org/"
@@ -339,19 +343,17 @@ Open Code 使用 `mcp` 配置块，通过 `type: "local"` 和 `command` 数组�
 
 1. 运行 `yarn` 和 `yarn build`，安装依赖并构建代码
 2. 查看 `dist/index.js` 的绝对路径
-3. 在 MCP 配置中添加本地 MCP 配置，其中 token 为您获取的 token
+3. 在项目根目录运行 `node dist/index.js --login`，添加本地服务并替换绝对路径。
 
 ```json
-"mastergo-mcp-local": {
-  "command": "node",
-  "args": [
-    "dist/index.js绝对路径地址",
-    "--token=mg_xxxxxx",
-    "--url=https://mastergo.com",
-    "--debug"
-  ],
-  "env": {}
-},
+{
+  "mcpServers": {
+    "mastergo-mcp-local": {
+      "command": "node",
+      "args": ["/path/to/dist/index.js"]
+    }
+  }
+}
 ```
 
 4. 重启编辑器，确认本地 MCP 已开启

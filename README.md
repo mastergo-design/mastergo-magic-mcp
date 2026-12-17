@@ -58,16 +58,16 @@ Restore design, save as HTML file: https://{domain}/goto/{shortLink}
 
 ### Authentication (Recommended: OAuth Login)
 
-No token needed. Run the login command once — a browser window opens, you approve, done:
+Run the login command and open the printed link in your browser to approve access.
 
 > **Using a remote endpoint (SSE / Streamable HTTP) instead of a local install?**
-> Jump to **Option 4: Remote server via Streamable HTTP** in your client's section below — it supports both automatic OAuth discovery (client-managed token) and a static token header.
+> See the remote server instructions in your client's section below — it supports both automatic OAuth discovery (client-managed token) and a static token header.
 
 ```bash
 npx -y @mastergo/magic-mcp --login
 ```
 
-- A verification link and a user code are printed; opening the link in a browser where you are logged in to MasterGo is enough (the code is a fallback if the link opens elsewhere).
+- Sign in to MasterGo in your browser and confirm the authorization request.
 - After approval, credentials are saved locally (`~/.config/mastergo-mcp/`, permission `0600`) and refresh automatically during use. Run `--login` again if the authorization expires or is revoked.
 - Point your MCP client config at this package **without any token** (see the config snippets below). Multiple MCP clients share the same login.
 - Useful variants:
@@ -192,13 +192,16 @@ Use `--status` to check the selected credential (`实际生效来源`). Set `MAS
 
 #### Migrating from MG_MCP_TOKEN to OAuth login
 
-Nothing breaks if you do not migrate yet — static tokens keep working. When you are ready, the switch is three steps:
+For **local stdio**, first upgrade the running server to a version with OAuth support. In `auto` mode you can keep your current token during verification.
 
-1. Run `npx -y @mastergo/magic-mcp --login` and approve in the browser (add `--url=` for a non-default deployment).
-2. Remove the static credential from your MCP client config: drop `--token`, the `MG_MCP_TOKEN` env entry, or the `x-mg-useraccesstoken` header.
-3. Run `--status` and confirm the OAuth credential is what's in effect.
+1. If you set `MASTERGO_MCP_AUTH=token`, switch to `auto` or `oauth` and reload the server configuration.
+2. Run `npx -y @mastergo/magic-mcp --login` and approve access. Use the same system user, host and auth mode as your MCP client.
+3. Run `npx -y @mastergo/magic-mcp --status --online` and check for `oauth_device`. In the MCP client, call `getDsl` on a layer you can access and verify the returned design data.
+4. Remove `--token`, `MG_MCP_TOKEN`, `MASTERGO_API_TOKEN` and any manual authentication header. Reload the configuration and verify the data again.
 
-Keep the token value until step 3 passes, so you can roll back by restoring the config. A client that shares the local credential file (any stdio config on the same machine) needs no further change.
+Local clients under the same system user share a login per host. Token renewal preserves cached data. Signing in again starts a separate cache. After logout, `auto` can use a remaining static token. Choose `oauth` to require a login.
+
+For **remote OAuth**, remove the static header and authorize through the client. Local CLI login does not authorize a remote connector. Use `https://mastergo.com/mcp/xf/stream` for Trae CN.
 
 #### Which environment am I talking to? (base URL resolution)
 
@@ -277,7 +280,7 @@ If you prefer a static token (e.g. for headless CI where browser login is not po
 ### Command Line Options
 
 ```
-npx @mastergo/magic-mcp --token=YOUR_TOKEN [--url=API_URL] [--rule=RULE_NAME] [--proxy=PROXY_URL] [--format=FORMAT] [--header "Key: Value"] [--debug] [--no-rule] [--no-prefix]
+npx @mastergo/magic-mcp [--token=YOUR_TOKEN] [--url=API_URL] [--rule=RULE_NAME] [--proxy=PROXY_URL] [--format=FORMAT] [--header "Key: Value"] [--debug] [--no-rule] [--no-prefix]
 ```
 
 #### Login commands
@@ -299,7 +302,7 @@ These run as one-off commands in a terminal — they do not start an MCP server:
 - `--url=API_URL` (optional): API base URL. Resolution order: `API_BASE_URL` env → `--url` argument → default `https://mastergo.com` (see [Which environment am I talking to?](#which-environment-am-i-talking-to-base-url-resolution))
 - `--rule=RULE_NAME` (optional): Add design rules to apply, can be used multiple times
 - `--proxy=PROXY_URL` (optional): HTTP/HTTPS proxy URL (e.g., `http://127.0.0.1:7890`), also supports `HTTPS_PROXY` / `HTTP_PROXY` environment variables
-- `--header "Key: Value"` (optional): Custom HTTP request header, can be used multiple times. **Quote the value** when it contains spaces. Custom headers override the defaults — including `Content-Type` and the auth token — so match the default key exactly when overriding. Also settable via the `MG_EXTRA_HEADERS` environment variable as a JSON object (e.g. `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`); CLI headers take precedence over env.
+- `--header "Key: Value"` (optional): Custom HTTP request header, can be used multiple times. **Quote the value** when it contains spaces. Remove custom authentication headers when using OAuth. Also settable via the `MG_EXTRA_HEADERS` environment variable as a JSON object (e.g. `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`); CLI headers take precedence over env.
 - `--format=FORMAT` (optional): Default output format for design-data tools — one of `json` (default), `yaml`, `tree`. An explicit per-call `format` tool parameter overrides this. Also settable via the `DEFAULT_FORMAT` environment variable.
 - `--debug` (optional): Enable debug mode for detailed error information
 - `--no-rule` (optional): Disable default rules
@@ -371,7 +374,7 @@ Click on [MCP Square] at the top to enter the MCP marketplace, find the MasterGo
 
 <img src="https://github.com/mastergo-design/mastergo-magic-mcp/blob/main/images/image-20250507174840456.png" alt="image-20250507174840456" style="zoom:25%;" />
 
-After installation, go back to [MCP Servers], and edit our MCP service to replace it with your own MasterGo token.
+After installation, check the launch command in MCP Servers and remove the token placeholder when using OAuth.
 
 <img src="https://github.com/mastergo-design/mastergo-magic-mcp/blob/main/images/image-20250507175005364.png" alt="image-20250507175005364" style="zoom:25%;" />
 
@@ -853,15 +856,14 @@ Contains markdown files with additional documentation:
 3. Add local MCP configuration. No token needed — run `npx -y @mastergo/magic-mcp --login` once in a terminal (credentials are stored per host, so your local build shares the same login). Passing `--token` still works but is not recommended (static tokens will be discontinued in a future release):
 
 ```json
-"mastergo-mcp-local": {
-  "command": "node",
-  "args": [
-    "absolute/path/to/dist/index.js",
-    "--url=https://mastergo.com",
-    "--debug"
-  ],
-  "env": {}
-},
+{
+  "mcpServers": {
+    "mastergo-mcp-local": {
+      "command": "node",
+      "args": ["/path/to/dist/index.js"]
+    }
+  }
+}
 ```
 
 4. Restart your editor to ensure the local MCP is enabled
