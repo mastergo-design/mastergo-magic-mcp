@@ -26,24 +26,12 @@ export const DEFAULT_BASE_URL = "https://mastergo.com";
 - `--url=` 后接空串会被 `split("=")[1]` 解析成 `""`，`parseUrl()` 返回空串时瀑布继续——所以 `--url=` 空值不会阻断 env 或默认值兜底（与 `||` 空串跳过语义一致）。
 - argv 扫描同时支持空格分隔（`--url x`）与等号连接（`--url=x`）两种写法。
 
-## 二、两套 baseUrl 函数的区别（容易踩）
+## 二、登录与工具使用相同的服务地址
 
-代码里有**两个**取 baseUrl 的函数，瀑布相同但**兜底与容错行为不同**：
+登录、状态检查和工具请求都通过 `resolveBaseUrl()` 选择环境。未配置地址时默认使用 `https://mastergo.com`。
 
-| | `resolveBaseUrl()`（auth 层） | `getBaseUrl()`（api 层，memoized） |
-|---|---|---|
-| 文件 | `token-source.ts` | `api.ts` |
-| 瀑布 | env → argv → `https://mastergo.com` | env → argv（**无默认值**） |
-| 规范化 | **不规范化**，原串透传 | `new URL()` 解析后重建：**strip path，保留 protocol+host+port** |
-| 无效值 | 原样透传（hostHash 照算） | **抛错**「无效的URL格式」，且解析失败**不缓存**（下次重试） |
-| 消费方 | `--login` / `--logout` / `--status` / 凭证读写 / 刷新 | 所有 MCP 工具的 HTTP 请求 |
-
-后果：同一个 `API_BASE_URL` 下，**凭证文件归属**（auth 层）与**请求发往**（api 层）可能不一致。例如 `API_BASE_URL=https://mg.example.com/base`：
-
-- 凭证落在 hostHash(`https://mg.example.com/base`) 下（auth 层原串）；
-- 请求发往 `https://mg.example.com`（api 层 strip 了 path）。
-
-实践建议：`API_BASE_URL` / `--url` **只填 origin**（`https://<host>`，不带路径），两个函数的行为就完全一致。
+工具请求通过 `getBaseUrl()` 解析并缓存协议、主机名和端口。解析失败会报错，不会切换到其他环境。
+自托管部署请填写完整的服务源地址（如 `https://mg.example.com:8443`），不要附加路径、查询参数或片段。
 
 ## 三、与凭证隔离的关系（hostHash）
 

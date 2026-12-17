@@ -25,7 +25,9 @@ import {
   OAuthError,
   type Poster,
 } from "../src/auth/device-flow";
-import { resolveAccessToken, resolveAuthMode } from "../src/auth/token-source";
+import axios from "axios";
+import { httpUtilInstance } from "../src/utils/api";
+import { resolveAccessToken, resolveAuthMode, resolveBaseUrl } from "../src/auth/token-source";
 import {
   LOGOUT_SUCCESS_TEXT,
   WRITE_NOT_AVAILABLE_TEXT,
@@ -91,6 +93,31 @@ function makeCred(overrides: Partial<CredentialFile> = {}): CredentialFile {
     ...overrides,
   };
 }
+
+test("未配置地址时，工具与登录共用默认服务，读取数据时携带登录凭证", async () => {
+  const cred = makeCred();
+  saveCredential(BASE, cred);
+  const original = axios.defaults.adapter;
+  try {
+    axios.defaults.adapter = async config => {
+      assert.equal(config.url, BASE + "/mcp/dsl");
+      assert.equal(config.headers.get("X-MG-UserAccessToken"), cred.accessToken);
+      return { config, data: { nodes: [{ name: "卡片" }] }, headers: {}, status: 200, statusText: "OK" };
+    };
+    const result = await httpUtilInstance.getDsl("123", "1:2");
+    assert.deepEqual(result.dsl, { nodes: [{ name: "卡片" }] });
+  } finally {
+    axios.defaults.adapter = original;
+  }
+});
+
+test("环境变量优先于命令行，未配置时使用默认地址", () => {
+  assert.equal(resolveBaseUrl(), BASE);
+  process.argv.push("--url=" + SELF_HOSTED);
+  assert.equal(resolveBaseUrl(), SELF_HOSTED);
+  process.env.API_BASE_URL = BASE;
+  assert.equal(resolveBaseUrl(), BASE);
+});
 
 // ---- credential-store ----
 

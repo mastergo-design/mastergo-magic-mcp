@@ -1,6 +1,6 @@
 import axios, { AxiosRequestConfig } from "axios";
-import { parseUrl, parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
-import { resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens, isExpiredForRetry, wasRefreshed } from "../auth/token-source";
+import { parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
+import { resolveBaseUrl, resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens, isExpiredForRetry, wasRefreshed } from "../auth/token-source";
 import { patMigrationHint } from "../auth/auth-gate";
 import { create401RetryHandler } from "./api-401-retry";
 import { loadCredential } from "../auth/credential-store";
@@ -396,7 +396,7 @@ let _baseUrlCache: string | null = null;
 // 导出：getComponentLink 需用它构造 SSRF 校验的 allowHosts（放行用户配置的部署地址）。
 export const getBaseUrl = (): string => {
   if (_baseUrlCache !== null) return _baseUrlCache;
-  const url = process.env.API_BASE_URL || parseUrl();
+  const url = resolveBaseUrl();
   try {
     // 解析URL
     const urlObj = new URL(url);
