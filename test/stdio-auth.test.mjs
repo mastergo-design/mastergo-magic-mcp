@@ -42,6 +42,7 @@ async function setup(t, data) {
       if (new URLSearchParams(body).get("grant_type") === "refresh_token") {
         state.refreshes++;
         if (state.beforeRefresh) await state.beforeRefresh();
+        if (state.unavailable) return reply({}, 503);
         if (state.reject) return reply({ error: "invalid_grant" }, 400);
         return reply({ access_token: "renewed", refresh_token: "next", expires_in: 3600 });
       }
@@ -144,5 +145,52 @@ test("请求等待期间重新登录，旧请求收到 401 后不得借新账号
   await cli("--login");
   finish.release();
   assert.equal((await old).error, "unauthorized");
+  assert.deepEqual(state.requests, ["login-1"]);
+});
+
+test("静态令牌和 OAuth 失效时，数据工具保留原错误并指向当前部署的登录命令", async t => {
+  const { cli, start, state, url } = await setup(t, (_, reply) => reply({ error: "unauthorized" }, 401));
+  const read = await start();
+  const pat = await read();
+  assert.match(pat.authHint, /升级为.*OAuth/);
+  assert.ok(pat.authHint.includes("--url=" + url));
+  state.expired = true;
+  state.reject = true;
+  await cli("--login");
+  for (const tool of ["mcp__getDsl", "mcp__getMeta"]) {
+    const error = await read("1:2", tool);
+    assert.equal(error.error, "unauthorized");
+    assert.ok(error.authHint.includes("--login --url=" + url));
+  }
+  assert.deepEqual(state.requests, ["static", "login-1", "login-1"]);
+});
+
+test("续期服务暂不可用时提示稍后重试，不切换身份", async t => {
+  const { start, cli, state } = await setup(t, (_, reply) => reply({ error: "unauthorized" }, 401));
+  state.expired = state.unavailable = true;
+  await cli("--login");
+  const read = await start();
+  const error = await read();
+  assert.match(error.authHint, /稍后重试/);
+  assert.doesNotMatch(error.authHint, /--login/);
+  assert.deepEqual(state.requests, ["login-1"]);
+});
+
+test("403 提示检查权限，429 保留限流指引，两者均不发起续期", async t => {
+  const { start, cli, state } = await setup(t, (_, reply, s) => reply({}, s.requests.length === 1 ? 403 : 429));
+  await cli("--login");
+  const read = await start();
+  assert.match((await read()).authHint, /权限/);
+  assert.equal((await read()).rateLimited, true);
+  assert.equal(state.refreshes, 0);
+});
+
+test("仍在有效期内的凭证被撤销时只提示重新登录", async t => {
+  const { start, cli, state } = await setup(t, (_, reply) => reply({ error: "unauthorized" }, 401));
+  await cli("--login");
+  const read = await start();
+  const error = await read();
+  assert.match(error.authHint, /重新登录.*--login/);
+  assert.equal(state.refreshes, 0);
   assert.deepEqual(state.requests, ["login-1"]);
 });

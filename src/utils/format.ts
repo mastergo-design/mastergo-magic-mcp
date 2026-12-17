@@ -69,9 +69,7 @@ export function formatToolError(error: unknown, toolName: string): string {
   const status = typeof response?.status === "number" ? response.status : undefined;
   const responseData = response?.data;
 
-  // PAT → OAuth 迁移引导：401 链路（api-401-retry）在「生效凭证是 PAT 且撞 401」时
-  // 把 mgAuthHint 附到 error 上；这里统一透出到工具错误 JSON 的 authHint 字段。
-  // 只有 401 会携带（403 权限不足与 PAT 有效性无关，不引导）。
+  // 保留服务端错误字段，并附上鉴权拦截器给出的操作建议。
   const rawHint = (error as { mgAuthHint?: unknown } | null)?.mgAuthHint;
   const authHintField =
     typeof rawHint === "string" && rawHint ? { authHint: rawHint } : {};

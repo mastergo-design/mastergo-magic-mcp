@@ -1,3 +1,4 @@
+import { formatToolError } from "../utils/format";
 import { z } from "zod";
 import fs from "fs";
 import path from "path";
@@ -196,14 +197,13 @@ export class GetComponentWorkflowTool extends BaseTool {
           },
         ],
       };
-    } catch (error: any) {
-      const errorMessage = error.response?.data ?? error?.message;
+    } catch (error) {
       return {
         isError: true,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(errorMessage),
+            text: formatToolError(error, this.name),
           },
         ],
       };

@@ -1,3 +1,4 @@
+import { formatToolError } from "../utils/format";
 import { z } from "zod";
 import axios from "axios";
 import { BaseTool } from "./base-tool";
@@ -66,6 +67,9 @@ export class GetComponentLinkTool extends BaseTool {
         ],
       };
     } catch (error) {
+      if (sendCredentials && axios.isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) {
+        return { isError: true, content: [{ type: "text" as const, text: formatToolError(error, this.name) }] };
+      }
       return {
         content: [
           {

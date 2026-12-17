@@ -1,3 +1,4 @@
+import { formatToolError } from "../utils/format";
 import { z } from "zod";
 import { BaseTool } from "./base-tool";
 import { httpUtilInstance } from "../utils/api";
@@ -218,14 +219,13 @@ export class ApplyDesignTool extends BaseTool {
           },
         ],
       };
-    } catch (error: any) {
-      const errorMessage = error.response?.data ?? error?.message;
+    } catch (error) {
       return {
         isError: true,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(errorMessage),
+            text: formatToolError(error, this.name),
           },
         ],
       };

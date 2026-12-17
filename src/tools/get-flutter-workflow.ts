@@ -464,7 +464,7 @@ async function collectDslStyleFallbackAssets(
     return out;
   } catch (err: any) {
     warnings.push(
-      `DSL fallback fetch failed: ${err?.message ?? String(err)}`
+      `DSL fallback fetch failed: ${err?.mgAuthHint ?? err?.message ?? String(err)}`
     );
     return [];
   }

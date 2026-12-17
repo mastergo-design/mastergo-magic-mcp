@@ -74,7 +74,7 @@ export function authGateDecision(): AuthGateDecision {
 }
 
 /** 登录命令（带环境 --url；默认环境省略）。 */
-function loginCommand(baseUrl: string): string {
+export function loginCommand(baseUrl: string): string {
   return `npx -y @mastergo/magic-mcp --login${baseUrl && baseUrl !== DEFAULT_BASE_URL ? ` --url=${baseUrl}` : ""}`;
 }
 

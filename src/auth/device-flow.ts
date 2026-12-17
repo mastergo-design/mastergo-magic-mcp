@@ -181,15 +181,16 @@ export async function refreshTokens(
   refreshToken: string,
   post: Poster = defaultPoster
 ): Promise<DeviceTokenResponse> {
-  const { data } = await post(`${baseUrl}/api/v1/oauth/device/token`, {
+  const { status, data } = await post(`${baseUrl}/api/v1/oauth/device/token`, {
     grant_type: "refresh_token",
     client_id: clientId,
     refresh_token: refreshToken,
   });
-  if (data && typeof data.access_token === "string") {
+  if (status >= 500 || status === 429) throw new OAuthError("temporarily_unavailable");
+  if (status === 200 && data && typeof data.access_token === "string") {
     return data as DeviceTokenResponse;
   }
-  throw new OAuthError(data?.error ?? "invalid_grant", data?.error_description);
+  throw new OAuthError(data?.error ?? "invalid_server_response", data?.error_description);
 }
 
 /** 撤销授权（refresh_token 作凭证、幂等、防枚举——不存在也返回 200）。 */

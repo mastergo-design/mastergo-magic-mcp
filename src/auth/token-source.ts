@@ -14,7 +14,7 @@
 import { currentSessionKey, loginKey } from "./tool-session";
 import { createHash } from "node:crypto";
 import { loadCredential, saveCredential, withCredentialLock, CLIENT_ID, type CredentialFile } from "./credential-store";
-import { refreshTokens } from "./device-flow";
+import { OAuthError, refreshTokens } from "./device-flow";
 import { parseToken, parseUrl } from "../utils/args";
 
 export type AuthMode = "auto" | "pat" | "oauth_device";
@@ -144,7 +144,7 @@ async function renewCredential(baseUrl: string, current: CredentialFile): Promis
 /**
  * 401 触发的强制续期（api.ts 响应拦截器调用）：绕过临期窗口判断直接换票。
  * 与主动续期共用凭证锁。可确认同一会话的轮换可以直接复用，其他身份变化交由下次请求处理。
- * 失败（RT 失效/撤销/网络）返回 null，调用方保持 401 原样。
+ * 授权失效或已切换账号返回 null。网络、锁或存储故障交给上层提示稍后重试。
  */
 export async function forceRefreshTokens(baseUrl: string, sentToken?: string): Promise<{ accessToken: string } | null> {
   try {
@@ -161,8 +161,11 @@ export async function forceRefreshTokens(baseUrl: string, sentToken?: string): P
       if (!isExpiredForRetry(current)) return { accessToken: current.accessToken };
       return { accessToken: await renewCredential(baseUrl, current) };
     });
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof OAuthError && ["invalid_grant", "expired_token", "access_denied"].includes(error.code)) {
+      return null;
+    }
+    throw error;
   }
 }
 

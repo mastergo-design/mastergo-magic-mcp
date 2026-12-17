@@ -2,7 +2,7 @@ import { currentSessionKey, sessionKey, sessionValue } from "../auth/tool-sessio
 import axios, { AxiosRequestConfig } from "axios";
 import { parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
 import { resolveBaseUrl, resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens, isExpiredForRetry, wasRefreshed } from "../auth/token-source";
-import { patMigrationHint } from "../auth/auth-gate";
+import { loginCommand, patMigrationHint } from "../auth/auth-gate";
 import { create401RetryHandler } from "./api-401-retry";
 import { loadCredential } from "../auth/credential-store";
 import { applyToolPrefix } from "./tool-prefix";
@@ -35,6 +35,7 @@ axios.interceptors.response.use(
     },
     // PAT 撞 401：错误原样抛出的同时附迁移引导（error.mgAuthHint → formatToolError 透出）
     patMigrationHint: (baseUrl) => patMigrationHint(baseUrl),
+    oauthLoginHint: (baseUrl) => `OAuth 授权未通过，请重新登录：${loginCommand(baseUrl)}`,
   })
 );
 

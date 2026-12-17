@@ -2,7 +2,7 @@ import { sessionValue } from "../auth/tool-session";
 import { z } from "zod";
 import { BaseTool } from "./base-tool";
 import { httpUtilInstance } from "../utils/api";
-import { formatField, formatOutput } from "../utils/format";
+import { formatField, formatOutput, formatToolError } from "../utils/format";
 import { toolName, applyToolPrefix } from "../utils/tool-prefix";
 
 // 会话级跟踪：记录已通过 getDesignSections 拉取过 section list 的 fileId+layerId。
@@ -235,14 +235,13 @@ export class GetDslTool extends BaseTool {
           },
         ],
       };
-    } catch (error: any) {
-      const errorMessage = error.response?.data ?? error?.message;
+    } catch (error) {
       return {
         isError: true,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(errorMessage),
+            text: formatToolError(error, this.name),
           },
         ],
       };
