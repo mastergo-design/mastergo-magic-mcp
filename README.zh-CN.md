@@ -50,7 +50,32 @@ MCP 服务连接成功后，可以在 AI 对话中使用以下提示词：
 
 ## 使用方法
 
-### 获取 MG_MCP_TOKEN
+### 使用 OAuth 登录（推荐）
+
+在终端运行 `npx -y @mastergo/magic-mcp --login`，按提示在浏览器完成授权。默认服务地址为 `https://mastergo.com`。自托管部署请将以下示例中的 `mg.example.com` 换成实际主机名，登录和启动服务时使用相同的地址。
+
+```bash
+npx -y @mastergo/magic-mcp --login --url=https://mg.example.com
+npx -y @mastergo/magic-mcp --status --url=https://mg.example.com
+```
+
+以 Trae 本地 stdio 为例，以下配置只使用 OAuth。连接官方服务时可以移除 `--url` 参数。
+
+```json
+{
+  "mcpServers": {
+    "mastergo-magic-mcp": {
+      "command": "npx",
+      "args": ["-y", "@mastergo/magic-mcp", "--url=https://mg.example.com"],
+      "env": { "MASTERGO_MCP_AUTH": "oauth" }
+    }
+  }
+}
+```
+
+未登录时仍能连接和列出工具。调用设计数据工具会返回 `auth_required`，按提示在终端登录后可直接重试，无需重启 Trae。访问令牌到期后，工具请求会尝试续期。若授权已失效，请重新登录。
+
+### 获取 MG_MCP_TOKEN（兼容已有配置）
 
 1. 访问 https://mastergo.com
 2. 进入个人设置
@@ -73,13 +98,13 @@ MCP 服务连接成功后，可以在 AI 对话中使用以下提示词：
 ### 命令行选项
 
 ```
-npx @mastergo/magic-mcp --token=YOUR_TOKEN [--url=API_URL] [--rule=RULE_NAME] [--proxy=PROXY_URL] [--format=FORMAT] [--header "Key: Value"] [--debug] [--no-rule] [--no-prefix]
+npx @mastergo/magic-mcp [--token=YOUR_TOKEN] [--url=API_URL] [--rule=RULE_NAME] [--proxy=PROXY_URL] [--format=FORMAT] [--header "Key: Value"] [--debug] [--no-rule] [--no-prefix]
 ```
 
 #### 参数:
 
-- `--token=YOUR_TOKEN` (必需): MasterGo API 认证令牌
-- `--url=API_URL` (可选): API 基础 URL，默认为 http://localhost:3000
+- `--token=YOUR_TOKEN`（可选）用于兼容静态令牌配置，OAuth 登录后无需填写。
+- `--url=API_URL`（可选）指定 API 基础地址，优先级为 `API_BASE_URL`、`--url`、默认值 `https://mastergo.com`。
 - `--rule=RULE_NAME` (可选): 添加要应用的设计规则，可多次使用
 - `--proxy=PROXY_URL` (可选): HTTP/HTTPS 代理地址（如 `http://127.0.0.1:7890`），也支持 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量
 - `--header "Key: Value"` (可选): 自定义 HTTP 请求头，可多次使用。值含空格时**必须加引号**。自定义头会覆盖默认头（含 `Content-Type` 和鉴权 token），覆盖时请与默认 key 完全一致。也可通过 `MG_EXTRA_HEADERS` 环境变量以 JSON 对象形式设置（如 `MG_EXTRA_HEADERS='{"X-Custom":"val"}'`）；命令行传入的头优先级更高。
@@ -98,6 +123,7 @@ npx @mastergo/magic-mcp --token YOUR_TOKEN --url API_URL --rule RULE_NAME --prox
 
 您也可以使用环境变量代替命令行参数：
 
+- `MASTERGO_MCP_AUTH` 控制凭证来源。默认的 `auto` 仅在当前主机没有本地 OAuth 凭证时使用已配置的静态令牌（PAT）。访问令牌过期或续期失败时不会切换到 PAT。`oauth` 仅使用 OAuth，`token`（别名 `pat`）仅使用静态令牌。
 - `MG_MCP_TOKEN` 或 `MASTERGO_API_TOKEN`: MasterGo API 令牌
 - `API_BASE_URL`: API 基础 URL
 - `RULES`: 规则的 JSON 数组 (例如: `'["rule1", "rule2"]'`)

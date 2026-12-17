@@ -69,6 +69,13 @@ export function formatToolError(error: unknown, toolName: string): string {
   const status = typeof response?.status === "number" ? response.status : undefined;
   const responseData = response?.data;
 
+  // PAT → OAuth 迁移引导：401 链路（api-401-retry）在「生效凭证是 PAT 且撞 401」时
+  // 把 mgAuthHint 附到 error 上；这里统一透出到工具错误 JSON 的 authHint 字段。
+  // 只有 401 会携带（403 权限不足与 PAT 有效性无关，不引导）。
+  const rawHint = (error as { mgAuthHint?: unknown } | null)?.mgAuthHint;
+  const authHintField =
+    typeof rawHint === "string" && rawHint ? { authHint: rawHint } : {};
+
   // 429 限流：从响应体 retryAfter 或 Retry-After header 提取建议等待秒数
   const extractRetryAfter = (): number | undefined => {
     if (responseData && typeof responseData === "object" && "retryAfter" in responseData) {
@@ -118,20 +125,20 @@ export function formatToolError(error: unknown, toolName: string): string {
     if (typeof responseData === "string") {
       try {
         const parsed: unknown = JSON.parse(responseData);
-        if (isPlainObject(parsed)) return JSON.stringify(parsed);
+        if (isPlainObject(parsed)) return JSON.stringify({ ...parsed, ...authHintField });
       } catch {
         // Keep non-JSON server error text in the standard tool error envelope.
       }
       // Gateway/proxy bodies (e.g. an HTML 413 page) carry no parseable code — surface the HTTP
       // status so callers can still recognize capacity errors and follow the OVERSIZED guidance.
-      return JSON.stringify({ error: `${toolName} failed`, status, message: responseData });
+      return JSON.stringify({ error: `${toolName} failed`, status, message: responseData, ...authHintField });
     }
-    if (isPlainObject(responseData)) return JSON.stringify(responseData);
-    return JSON.stringify({ error: `${toolName} failed`, status, message: responseData });
+    if (isPlainObject(responseData)) return JSON.stringify({ ...responseData, ...authHintField });
+    return JSON.stringify({ error: `${toolName} failed`, status, message: responseData, ...authHintField });
   }
 
   const message = value && typeof value.message === "string" ? value.message : "Unknown error";
-  return JSON.stringify({ error: `${toolName} failed`, status, message });
+  return JSON.stringify({ error: `${toolName} failed`, status, message, ...authHintField });
 }
 
 /**
