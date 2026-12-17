@@ -89,9 +89,9 @@ export function patMigrationHint(baseUrl: string, authMode?: string): string {
   const mode = authMode ?? resolveAuthMode();
   const cmd = loginCommand(baseUrl);
   if (mode === "pat") {
-    return `升级为自动续期的 OAuth 登录：去掉环境变量 MASTERGO_MCP_AUTH=token（或 pat）后运行 ${cmd}（配置无需修改，登录后 OAuth 凭证自动优先生效）。`;
+    return `如需改用 OAuth，请移除静态令牌模式设置（MASTERGO_MCP_AUTH=token），然后运行 ${cmd}。`;
   }
-  return `推荐运行 ${cmd} 升级为自动续期的 OAuth 登录——无需修改配置，登录后优先使用 OAuth，仅在没有本地 OAuth 凭证时使用 PAT。`;
+  return `推荐运行 ${cmd} 升级为自动续期的 OAuth 登录——无需修改配置，登录后优先使用 OAuth，仅在没有本地 OAuth 凭证时使用静态令牌。`;
 }
 
 /**
@@ -109,7 +109,7 @@ export function authGateErrorResult(): AuthGateErrorResult | null {
           message:
             "未登录：当前被指定为只用你配置的 token（MASTERGO_MCP_AUTH=token），但没有配置 token，无法访问 MasterGo 数据 (Not authorized: token mode is set but no token is configured)",
           fix: `配置 MG_MCP_TOKEN（或 MASTERGO_API_TOKEN / --token）后重试；或去掉 MASTERGO_MCP_AUTH=token 并运行一次: ${loginCommand(decision.baseUrl)} （无需重启 MCP 客户端）`,
-          authMode: decision.authMode,
+          authMode: "token",
           baseUrl: decision.baseUrl,
         }
       : {
@@ -144,9 +144,9 @@ export function logStartupAuthNotice(): void {
     } else if (decision.source === "skipped") {
       line = "[mastergo-mcp] 授权检查：跳过（baseUrl 解析失败，沿用既有行为）";
     } else if (decision.source === "pat") {
-      line = `[mastergo-mcp] 授权检查：已就绪（PAT，环境：${decision.baseUrl}）。${patMigrationHint(decision.baseUrl, decision.authMode)}`;
+      line = `[mastergo-mcp] 授权检查：已就绪（静态令牌，环境：${decision.baseUrl}）。${patMigrationHint(decision.baseUrl, decision.authMode)}`;
     } else if (decision.source === "recoverable_oauth") {
-      line = `[mastergo-mcp] 授权检查：OAuth 访问令牌已过期，下次请求将尝试自动续期。续期失败时不会切换到 PAT，请重新登录：${loginCommand(decision.baseUrl)}`;
+      line = `[mastergo-mcp] 授权检查：OAuth 访问令牌已过期，下次请求将尝试自动续期。续期失败时不会改用静态令牌，请重新登录：${loginCommand(decision.baseUrl)}`;
     } else {
       line = `[mastergo-mcp] 授权检查：已就绪（OAuth，环境：${decision.baseUrl}）`;
     }

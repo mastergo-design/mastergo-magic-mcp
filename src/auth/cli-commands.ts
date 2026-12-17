@@ -265,7 +265,7 @@ export async function runLogout(): Promise<number> {
   const mode = resolveAuthMode();
   if (mode === "pat") {
     console.log("当前指定只用你配置的 token（MASTERGO_MCP_AUTH=token），没有可撤销的 OAuth 授权。");
-    console.log("如需吊销 PAT，请在 MasterGo 个人设置 → 安全设置中删除令牌。");
+    console.log("如需吊销静态令牌，请在 MasterGo 个人设置 → 安全设置中删除该令牌。");
     return 0;
   }
 
@@ -313,12 +313,11 @@ export async function runStatus(online: boolean): Promise<number> {
 
   console.log(`环境：${baseUrl}`);
   if (clientName) console.log(`客户端标识（--client-name，仅展示用）：${clientName}`);
-  // 打印用户实际设置的值（含 pat/token 等别名），而不是内部归一化后的 mode——
-  // 否则用户设了 token、这里却显示 pat，会以为设置没生效。
-  console.log(`MASTERGO_MCP_AUTH：${authModeInput() || "auto"}`);
+  // 旧配置同样显示公开的模式名称。
+  console.log(`MASTERGO_MCP_AUTH：${mode === "pat" ? "token" : authModeInput() || "auto"}`);
   const patConfigured = Boolean(patToken());
   const patNote = mode === "auto" && patConfigured ? "（仅在没有本地 OAuth 凭证时使用）" : "";
-  console.log(`PAT（MG_MCP_TOKEN/MASTERGO_API_TOKEN）：${patConfigured ? "已配置" : "未配置"}${patNote}`);
+  console.log(`静态令牌（MG_MCP_TOKEN/MASTERGO_API_TOKEN）：${patConfigured ? "已配置" : "未配置"}${patNote}`);
 
   if (!cred) {
     console.log("本地凭证：无（OAuth 未登录）");
@@ -345,8 +344,8 @@ export async function runStatus(online: boolean): Promise<number> {
     console.log("如需使用授权登录：npx @mastergo/magic-mcp --login");
     return 0;
   }
-  const sourceLabel = resolved.source === "pat" ? "PAT" : "oauth_device";
-  const expiredNote = resolved.expired ? "（本地凭证已过期，正在等待自动续期。续期失败时不会切换到 PAT）" : "";
+  const sourceLabel = resolved.source === "pat" ? "token" : "oauth_device";
+  const expiredNote = resolved.expired ? "（本地凭证已过期，正在等待自动续期。续期失败时不会改用静态令牌）" : "";
   console.log(`实际生效来源：${sourceLabel}${expiredNote}`);
 
   if (!online) return 0;

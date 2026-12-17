@@ -535,12 +535,12 @@ test("--status：无凭证时显式说「实际生效来源：无」并给指引
   assert.match(out, /本地凭证：无/);
 });
 
-test("--status：仅 PAT 时实际生效来源=PAT（auto 模式）", async () => {
+test("--status：仅有静态令牌时实际生效来源为 token（auto 模式）", async () => {
   process.env.MG_MCP_TOKEN = "pat-for-status-test";
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /实际生效来源：PAT/);
+  assert.match(out, /实际生效来源：token/);
 });
 
 test("--status：有效 OAuth 凭证时实际生效来源=oauth_device", async () => {
@@ -574,7 +574,7 @@ test("--status：凭证过期且无 PAT → 来源=oauth_device 且标注「正�
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /实际生效来源：oauth_device（本地凭证已过期，正在等待自动续期。续期失败时不会切换到 PAT）/);
+  assert.match(out, /实际生效来源：oauth_device（本地凭证已过期，正在等待自动续期。续期失败时不会改用静态令牌）/);
 });
 
 test("--status：AT 过期（无 PAT）时说明将尝试续期", async () => {
@@ -608,15 +608,16 @@ test("--status --online 失效文案带「无需重启」提示", async () => {
   }
 });
 
-test("--status：MASTERGO_MCP_AUTH=pat 时不读凭证文件（来源=PAT）", async () => {
+test("--status：旧版静态令牌配置仍然生效，统一显示 token", async () => {
   saveCredential(BASE, makeCred());
   process.env.MASTERGO_MCP_AUTH = "pat";
   process.env.MG_MCP_TOKEN = "pat-forced";
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /MASTERGO_MCP_AUTH：pat/);
-  assert.match(out, /实际生效来源：PAT$/m, "pat 模式下即便凭证有效也只认 PAT");
+  assert.match(out, /MASTERGO_MCP_AUTH：token/);
+  assert.doesNotMatch(out, /\bpat\b/i);
+  assert.match(out, /实际生效来源：token$/m, "pat 模式下即便凭证有效也只认 PAT");
 });
 
 test("--status：=token 原样回显用户设置（不折叠成 pat，否则用户以为没生效）", async () => {
@@ -627,7 +628,7 @@ test("--status：=token 原样回显用户设置（不折叠成 pat，否则用�
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
   assert.match(out, /MASTERGO_MCP_AUTH：token/, "必须回显用户设的 token，而不是内部口径 pat");
-  assert.match(out, /实际生效来源：PAT$/m);
+  assert.match(out, /实际生效来源：token$/m);
 });
 
 test("--status：auto + 已配 PAT 且无凭证时标注「仅在没有本地 OAuth 凭证时使用」", async () => {
@@ -635,8 +636,8 @@ test("--status：auto + 已配 PAT 且无凭证时标注「仅在没有本地 OA
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /PAT（MG_MCP_TOKEN\/MASTERGO_API_TOKEN）：已配置（仅在没有本地 OAuth 凭证时使用）/);
-  assert.match(out, /实际生效来源：PAT$/m, "无凭证时 PAT 就是生效来源");
+  assert.match(out, /静态令牌（MG_MCP_TOKEN\/MASTERGO_API_TOKEN）：已配置（仅在没有本地 OAuth 凭证时使用）/);
+  assert.match(out, /实际生效来源：token$/m, "无凭证时 PAT 就是生效来源");
 });
 
 test("--status：有过期凭证时说明续期失败也不会切换 PAT", async () => {
@@ -645,7 +646,7 @@ test("--status：有过期凭证时说明续期失败也不会切换 PAT", async
   process.argv = ["node", "mastergo-magic-mcp", `--url=${BASE}`];
   const { code, out } = await captureStatus(false);
   assert.equal(code, 0);
-  assert.match(out, /续期失败时不会切换到 PAT/);
+  assert.match(out, /续期失败时不会改用静态令牌/);
 });
 
 test("--status --online：过期时仍校验 OAuth 令牌，不触发续期或改用 PAT", async () => {

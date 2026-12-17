@@ -188,6 +188,8 @@ test("gate error: pat_missing 文案按 PAT 口径（不给 --login 当主修法
   assert.ok(r);
   const payload = JSON.parse(r.content[0].text);
   assert.equal(payload.error, AUTH_GATE_ERROR_KIND);
+  assert.equal(payload.authMode, "token");
+  assert.doesNotMatch(r.content[0].text, /\bpat\b/i);
   assert.match(payload.fix, /MG_MCP_TOKEN|MASTERGO_API_TOKEN|--token/);
 });
 
@@ -322,7 +324,7 @@ test("notice: auto 下过期且有 PAT，提示续期失败时重新登录", () 
   saveCredential(BASE, makeCred({ expiresAt: Math.floor(Date.now() / 1000) - 10 }));
   const line = captureNotice();
   assert.match(line, /已过期/);
-  assert.match(line, /不会切换到 PAT/);
+  assert.match(line, /不会改用静态令牌/);
   assert.match(line, /--login/);
   assert.doesNotMatch(line, /改用你配置的 token/);
 });
@@ -360,13 +362,14 @@ test("patMigrationHint: auto 模式推荐 --login 并说明 PAT 使用条件", (
   const hint = patMigrationHint(BASE);
   assert.match(hint, /--login/);
   assert.match(hint, /无需修改配置/);
-  assert.match(hint, /仅在没有本地 OAuth 凭证时使用 PAT/);
+  assert.match(hint, /仅在没有本地 OAuth 凭证时使用静态令牌/);
   assert.doesNotMatch(hint, /MASTERGO_MCP_AUTH=token/);
 });
 
 test("patMigrationHint: 强制 token 模式口径为先去掉 MASTERGO_MCP_AUTH=token", () => {
   const hint = patMigrationHint(BASE, "pat");
   assert.match(hint, /MASTERGO_MCP_AUTH=token/);
+  assert.doesNotMatch(hint, /\bpat\b/i);
   assert.match(hint, /--login/);
 });
 
@@ -381,7 +384,7 @@ test("notice: PAT 生效时 stderr 追加迁移引导（含 --login）", () => {
     console.error = origError;
   }
   assert.equal(errLines.length, 1);
-  assert.match(errLines[0], /已就绪（PAT/);
+  assert.match(errLines[0], /已就绪（静态令牌/);
   assert.match(errLines[0], /--login/);
 });
 

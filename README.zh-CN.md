@@ -123,7 +123,7 @@ npx @mastergo/magic-mcp --token YOUR_TOKEN --url API_URL --rule RULE_NAME --prox
 
 您也可以使用环境变量代替命令行参数：
 
-- `MASTERGO_MCP_AUTH` 控制凭证来源。默认的 `auto` 仅在当前主机没有本地 OAuth 凭证时使用已配置的静态令牌（PAT）。访问令牌过期或续期失败时不会切换到 PAT。`oauth` 仅使用 OAuth，`token`（别名 `pat`）仅使用静态令牌。
+- `MASTERGO_MCP_AUTH` 控制凭证来源。默认的 `auto` 仅在当前主机没有本地 OAuth 凭证时使用已配置的静态令牌。访问令牌过期或续期失败时不会改用静态令牌。`oauth` 仅使用 OAuth，`token` 仅使用静态令牌。
 - `MG_MCP_TOKEN` 或 `MASTERGO_API_TOKEN`: MasterGo API 令牌
 - `API_BASE_URL`: API 基础 URL
 - `RULES`: 规则的 JSON 数组 (例如: `'["rule1", "rule2"]'`)

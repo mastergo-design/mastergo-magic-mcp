@@ -41,7 +41,7 @@ export function resolveAuthMode(): AuthMode {
   if (raw === "token") return "pat";
   if (raw === "auto" || raw === "pat") return raw as AuthMode;
   console.warn(
-    `MASTERGO_MCP_AUTH="${raw}" 不是合法值（auto/oauth/token，token 同义于 pat），按 auto 处理。`
+    `MASTERGO_MCP_AUTH="${raw}" 不是合法值（可选值为 auto、oauth、token），按 auto 处理。`
   );
   return "auto";
 }

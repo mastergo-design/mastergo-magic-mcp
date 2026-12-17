@@ -173,9 +173,7 @@ Three auth modes, selected by `MASTERGO_MCP_AUTH`:
 |---|---|---|
 | `auto` (default) | Uses `MG_MCP_TOKEN` **only when no local OAuth credential is found for this host** | Almost everyone |
 | `oauth` (alias `oauth_device`) | OAuth only — **never** uses `MG_MCP_TOKEN` | Policy: force the login path, fail rather than silently degrade |
-| `token` (alias `pat`) | **Only** the token you configured (`MG_MCP_TOKEN`); any OAuth login is ignored | An automation account that must use a static token, or backing out to the old behaviour (not recommended; will be discontinued) |
-
-`token` is the name to use — it says what it does. `pat` is kept as an alias so existing configs keep working.
+| `token` | **Only** the token you configured (`MG_MCP_TOKEN`); any OAuth login is ignored | An automation account that must use a static token, or backing out to the old behaviour (not recommended; will be discontinued) |
 
 What each combination actually does:
 
@@ -318,7 +316,7 @@ npx @mastergo/magic-mcp --token YOUR_TOKEN --url API_URL --rule RULE_NAME --prox
 Alternatively, you can use environment variables instead of command line arguments:
 
 - `MG_MCP_TOKEN` or `MASTERGO_API_TOKEN`: MasterGo API token (in `auto`, used only when no local OAuth credential exists for this host — see [Token priority](#token-priority)). Not recommended and will be discontinued in a future release.
-- `MASTERGO_MCP_AUTH`: Force a credential source — `auto` (default: OAuth login first, fall back to `MG_MCP_TOKEN` only when no local OAuth credential exists for this host) | `oauth` (OAuth only, never falls back) | `token` (only the configured `MG_MCP_TOKEN`; alias `pat`). Also accepts the legacy variable name `MG_MCP_AUTH`. The `token`/`pat` modes exist only for static tokens and will be discontinued with them.
+- `MASTERGO_MCP_AUTH`: Force a credential source — `auto` (default: OAuth login first, fall back to `MG_MCP_TOKEN` only when no local OAuth credential exists for this host) | `oauth` (OAuth only, never falls back) | `token` (only the configured static token). Also accepts the legacy variable name `MG_MCP_AUTH`. The `token` mode will be discontinued with static tokens.
 - `API_BASE_URL`: API base URL — same resolution as `--url` (env takes priority over the argument; default `https://mastergo.com`). Credentials are isolated per environment, see [Which environment am I talking to?](#which-environment-am-i-talking-to-base-url-resolution)
 - `RULES`: JSON array of rules (e.g., `'["rule1", "rule2"]'`)
 - `DEFAULT_FORMAT`: Default output format for design-data tools (`json` | `yaml` | `tree`); the `--format` argument and an explicit per-call `format` tool parameter take precedence.
@@ -810,7 +808,7 @@ OAuth device-flow authorization (used by `--login` / `--logout` / `--status` and
 - `credential-store.ts`: Local credential persistence (`~/.config/mastergo-mcp/cred-<hostHash>.json`, permission `0600`), isolated per host
 - `device-flow.ts`: OAuth 2.1 device authorization flow (PKCE, token polling, refresh, revocation)
 - `discovery.ts`: Authorization-server metadata discovery (RFC 8414) with fallback to well-known defaults
-- `token-source.ts`: Credential source resolution and refresh scheduling (the `auto` / `oauth` / `pat` priority chain)
+- `token-source.ts`: Credential source resolution and refresh scheduling (the `auto`, `oauth` and `token` modes)
 
 #### src/tools
 
