@@ -6,6 +6,7 @@
  *   - --logout 文案是 client_wide 语义，**禁止写「仅本设备」**；
  *   - 5xx 撤销失败 → 本地凭证保留、提示可重试（不做「假撤销」）。
  */
+import { randomUUID } from "node:crypto";
 import axios from "axios";
 import {
   loadCredential,
@@ -200,6 +201,7 @@ export async function runLogin(): Promise<number> {
 
   const cred: CredentialFile = {
     version: CRED_SCHEMA_VERSION,
+    sessionId: randomUUID(),
     baseUrl,
     clientId: CLIENT_ID,
     accessToken: token.access_token,

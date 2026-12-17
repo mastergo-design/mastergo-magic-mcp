@@ -11,13 +11,14 @@
  * api.ts 在 axios 响应拦截器里调用它——拦截器对全局 axios 生效，一处覆盖
  * 所有请求点（getDsl/meta/page-layers/…），逐点 try/catch 侵入面太大。
  */
+import { currentSessionKey } from "../auth/tool-session";
 import { AxiosRequestConfig } from "axios";
 
 export interface RetryDeps {
   /** 解析当前可用凭证；null = PAT 模式或无凭证 */
-  resolveCredential(baseUrl: string): { token: string; source: string } | null;
-  /** 旧请求发出后，本进程是否已将该令牌续期为当前令牌。 */
-  wasRefreshed(baseUrl: string, previous: string, next: string): boolean;
+  resolveCredential(baseUrl: string): { token: string; source: string; sessionId?: string } | null;
+  /** 旧请求发出后，能否确认当前令牌来自同一次登录的续期。 */
+  wasRefreshed(baseUrl: string, previous: string, next: string, sessionId?: string): boolean;
   /** 强制续期（RT 换新票并落盘）；null = 续期失败 */
   forceRefresh(baseUrl: string, sentToken: string): Promise<string | null>;
   /** baseUrl 解析（失败返回 ""） */
@@ -38,7 +39,7 @@ export function create401RetryHandler(deps: RetryDeps) {
   // 旧实现用一个 `retrying` 布尔——同进程两个请求同时 401 时，后到者看到
   // retrying=true 就直接把 401 抛给用户，尽管前者正在换票、马上就有新票可用。
   // 改为 Promise 后，后到者 await 同一个刷新结果，一起用新票重试。
-  let refreshPromise: Promise<string | null> | null = null;
+  const refreshes = new Map<string, Promise<string | null>>();
   return async function handle401(error: unknown): Promise<never> {
     const err = error as { config?: (AxiosRequestConfig & { _retry401?: boolean }); response?: { status?: number } };
     const config = err?.config;
@@ -75,14 +76,15 @@ export function create401RetryHandler(deps: RetryDeps) {
     // 主动续期可能先于旧请求的 401 完成。确认是同一次轮换后直接复用新令牌。
     let fresh: string | null;
     if (sent !== cred.token) {
-      if (!deps.wasRefreshed(baseUrl, sent, cred.token)) throw error;
+      if (!deps.wasRefreshed(baseUrl, sent, cred.token, cred.sessionId)) throw error;
       fresh = cred.token;
     } else {
       if (!deps.isCredentialExpired(baseUrl)) throw error;
+      const key = currentSessionKey() ?? sent;
+      let refreshPromise = refreshes.get(key);
       if (!refreshPromise) {
-        refreshPromise = deps.forceRefresh(baseUrl, sent).finally(() => {
-          refreshPromise = null;
-        });
+        refreshPromise = deps.forceRefresh(baseUrl, sent).finally(() => refreshes.delete(key));
+        refreshes.set(key, refreshPromise);
       }
       fresh = await refreshPromise.catch(() => null);
     }

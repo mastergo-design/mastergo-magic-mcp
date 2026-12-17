@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { applyToolPrefix } from "../utils/tool-prefix";
-import { authGateErrorResult } from "../auth/auth-gate";
+import { runInSession } from "../auth/tool-session";
+import { authGateDecision, authGateErrorResult } from "../auth/auth-gate";
 
 /** 工具错误响应（isError + 文本化 error JSON），由未知参数守卫返回。 */
 export interface ToolErrorResult {
@@ -39,8 +40,10 @@ export abstract class BaseTool {
         const guard = this.guardUnknownParams(args);
         if (guard) return Promise.resolve(guard);
         if (this.requiresAuth()) {
-          const authError = authGateErrorResult();
+          const decision = authGateDecision();
+          const authError = authGateErrorResult(decision);
           if (authError) return Promise.resolve(authError);
+          if (decision.ok && decision.sessionKey) return runInSession(decision.sessionKey, () => this.execute(args));
         }
         return this.execute(args);
       }

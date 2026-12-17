@@ -24,6 +24,7 @@
  * - PAT 模式（MASTERGO_MCP_AUTH=token/pat）没有 PAT → 拦截，文案按 PAT 口径。
  * - baseUrl 解析失败等异常 → fail-open 放行（保持既有行为，由下游请求自然报错）。
  */
+import { sessionKey } from "./tool-session";
 import { resolveBaseUrl, resolveAuthMode, resolveAccessToken, DEFAULT_BASE_URL } from "./token-source";
 
 /** 工具调用层鉴权错误的 envelope error 字段值。 */
@@ -38,6 +39,7 @@ export interface AuthGateErrorResult {
 export type AuthGateDecision =
   | {
       ok: true;
+      sessionKey?: string;
       /** 过期的 OAuth 凭证仍交给请求层续期，失败时保留原身份。 */
       source: "oauth_device" | "recoverable_oauth" | "pat" | "skipped";
       baseUrl: string;
@@ -60,6 +62,7 @@ export function authGateDecision(): AuthGateDecision {
     }
     return {
       ok: true,
+      sessionKey: sessionKey(baseUrl, resolved),
       source: resolved.expired ? "recoverable_oauth" : resolved.source,
       baseUrl,
       authMode: mode,
@@ -98,8 +101,7 @@ export function patMigrationHint(baseUrl: string, authMode?: string): string {
  * 工具调用层闸门：未登录时返回标准 isError 响应（auth_required envelope），
  * 已登录/可自愈返回 null（放行）。供 BaseTool.register 在 execute 前调用。
  */
-export function authGateErrorResult(): AuthGateErrorResult | null {
-  const decision = authGateDecision();
+export function authGateErrorResult(decision = authGateDecision()): AuthGateErrorResult | null {
   if (decision.ok) return null;
 
   const payload =

@@ -90,7 +90,8 @@ test("gate: 未登录（无凭证无 PAT）→ 拦截 no_credential", () => {
 test("gate: OAuth 凭证有效 → 放行 oauth_device", () => {
   saveCredential(BASE, makeCred());
   const d = authGateDecision();
-  assert.deepEqual(d, { ok: true, source: "oauth_device", baseUrl: BASE, authMode: "auto" });
+  assert.ok(d.ok && d.sessionKey);
+  assert.deepEqual(d, { ok: true, source: "oauth_device", baseUrl: BASE, authMode: "auto", sessionKey: d.sessionKey });
 });
 
 test("gate: 凭证过期 + 无 PAT（oauth 语义）→ recoverable_oauth（除续期无退路）", () => {

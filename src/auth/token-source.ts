@@ -11,6 +11,7 @@
  * ⚠ 本模块**不得 import `utils/api.ts`**（api.ts 反向依赖本模块做动态取值，
  * 双向引用会成环）。baseUrl 由调用方传入；HTTP 调用走 device-flow（axios 直连）。
  */
+import { currentSessionKey, loginKey } from "./tool-session";
 import { createHash } from "node:crypto";
 import { loadCredential, saveCredential, withCredentialLock, CLIENT_ID, type CredentialFile } from "./credential-store";
 import { refreshTokens } from "./device-flow";
@@ -118,7 +119,11 @@ function rotationDigest(baseUrl: string, previous: string, next: string): string
   return createHash("sha256").update(JSON.stringify([baseUrl, previous, next])).digest("hex");
 }
 
-export function wasRefreshed(baseUrl: string, previous: string, next: string): boolean {
+export function wasRefreshed(baseUrl: string, previous: string, next: string, sessionId?: string): boolean {
+  // 同一登录在其他进程续期时也可以复用。旧凭证只能信任本进程已记录的轮换。
+  if (sessionId && currentSessionKey()) {
+    return currentSessionKey() === loginKey(baseUrl, sessionId);
+  }
   return lastRotation !== undefined && lastRotation === rotationDigest(baseUrl, previous, next);
 }
 
@@ -138,7 +143,7 @@ async function renewCredential(baseUrl: string, current: CredentialFile): Promis
 
 /**
  * 401 触发的强制续期（api.ts 响应拦截器调用）：绕过临期窗口判断直接换票。
- * 与主动续期共用凭证锁。已知的同进程轮换可以直接复用，其他身份变化交由下次请求处理。
+ * 与主动续期共用凭证锁。可确认同一会话的轮换可以直接复用，其他身份变化交由下次请求处理。
  * 失败（RT 失效/撤销/网络）返回 null，调用方保持 401 原样。
  */
 export async function forceRefreshTokens(baseUrl: string, sentToken?: string): Promise<{ accessToken: string } | null> {
@@ -147,8 +152,10 @@ export async function forceRefreshTokens(baseUrl: string, sentToken?: string): P
       // 在锁内重读最新凭证，避免重复消耗同一个刷新令牌。
       const current = loadCredential(baseUrl);
       if (!current) return null;
+      const expected = currentSessionKey();
+      if (expected && current.sessionId && expected !== loginKey(baseUrl, current.sessionId)) return null;
       // 等待锁期间用户可能重新登录。只接受可确认的同一次续期。
-      if (sentToken && current.accessToken !== sentToken && !wasRefreshed(baseUrl, sentToken, current.accessToken)) {
+      if (sentToken && current.accessToken !== sentToken && !wasRefreshed(baseUrl, sentToken, current.accessToken, current.sessionId)) {
         return null;
       }
       if (!isExpiredForRetry(current)) return { accessToken: current.accessToken };
@@ -179,7 +186,7 @@ export function maybeProactiveRefresh(baseUrl: string): void {
       await withCredentialLock(baseUrl, async () => {
         // 锁内重读：另一进程可能已经刷新过（RT 轮换后旧 RT 已作废，不能再用入参快照）。
         const current = loadCredential(baseUrl);
-        if (!current || current.refreshToken !== cred.refreshToken) return;
+        if (!current || current.refreshToken !== cred.refreshToken || current.sessionId !== cred.sessionId) return;
         await renewCredential(baseUrl, current);
       });
     } catch {

@@ -26,6 +26,8 @@ export const CRED_SCHEMA_VERSION = 1;
 /** 凭证文件内容。多行字段与「我的授权」列表语义对齐，不加服务端 audit 字段。 */
 export interface CredentialFile {
   version: number;
+  /** 每次登录生成，续期时沿用。兼容旧版凭证。 */
+  sessionId?: string;
   baseUrl: string;
   clientId: string;
   accessToken: string;
