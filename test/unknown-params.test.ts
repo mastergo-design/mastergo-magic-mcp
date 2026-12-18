@@ -7,7 +7,7 @@
  *
  * 修复：register 改走 server.registerTool + 完整 passthrough schema，并在 wrapper 里
  * 统一做 guardUnknownParams。本测试用真实 SDK（InMemoryTransport + Client）验证：
- *  - 全部 14 个工具可注册，tools/list 广告 passthrough（additionalProperties: true）
+ *  - 全部 16 个工具可注册，tools/list 广告 passthrough（additionalProperties: true）
  *  - 已知参数正常放行到 execute
  *  - 未知参数被阻断（isError + Unknown parameter(s) 文案），不进入 execute
  *  - _ 前缀元字段不阻断（内部约定）
@@ -42,6 +42,8 @@ import { GetFlutterWorkflowTool } from "../src/tools/get-flutter-workflow";
 import { GetMetaTool } from "../src/tools/get-meta";
 import { GetPageLayersTool } from "../src/tools/get-page-layers";
 import { GetVersionTool } from "../src/tools/get-version";
+import { GetCodeGeneratorTool } from "../src/tools/get-code-generator";
+import { RenderLayersTool } from "../src/tools/render-layers";
 
 import type { BaseTool } from "../src/tools/base-tool";
 
@@ -61,6 +63,8 @@ function allTools(): BaseTool[] {
     new ApplyDesignTool(),
     new DownloadExportAssetsTool(),
     new GetExportListTool(),
+    new GetCodeGeneratorTool(),
+    new RenderLayersTool(),
   ];
 }
 
@@ -73,10 +77,19 @@ function requiredKeys(tool: BaseTool): string[] {
   });
 }
 
-/** {bogusParam: x} + 必填参数占位值，保证用例能穿过 SDK 的必填校验抵达守卫。 */
+/** {bogusParam: x} + 必填参数占位值，保证用例能穿过 SDK 的必填校验抵达守卫。
+ *  enum/array 字段用合法首值（getCodeGenerator.target=android-xml）
+ *  否则 SDK 在守卫前就以 MCP error 拒绝（2026-12-13 工单14200 补测实测）。 */
 function bogusArgs(tool: BaseTool): Record<string, unknown> {
   const args: Record<string, unknown> = { bogusParam: "x" };
-  for (const k of requiredKeys(tool)) args[k] = "x";
+  const shape = (tool.schema as any).shape as Record<string, any>;
+  for (const k of requiredKeys(tool)) {
+    const def = shape[k]?._def;
+    const maybeEnum = def?.innerType?._def?.values ?? def?.values;
+    if (Array.isArray(maybeEnum) && maybeEnum.length > 0) args[k] = maybeEnum[0];
+    else if (def?.innerType?._def?.typeName === "ZodArray" || def?.typeName === "ZodArray") args[k] = ["x"];
+    else args[k] = "x";
+  }
   return args;
 }
 

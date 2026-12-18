@@ -31,6 +31,12 @@ export interface IntegrationFixtures {
   exportAssetDownload?: any;
   /** renderLayers 的返回（POST /mcp/render-layers） */
   renderLayers?: any;
+  /** renderCode 的返回（POST /mcp/render-code，工单14200 Stage4） */
+  renderCode?: any;
+  /** getComponentStyleJson 的返回（GET /mcp/style，Stage5 LLM 路组件 spec） */
+  componentStyleJson?: any;
+  /** 设置后 renderCode 抛出该错误（模拟 404 旧服务端等） */
+  renderCodeError?: any;
 }
 
 export const integrationFixtures: IntegrationFixtures = {};
@@ -108,6 +114,17 @@ export const httpUtilInstance = {
   ) {
     integrationCalls.push({ method: "renderLayers", fileId, layerId, options });
     return integrationFixtures.renderLayers;
+  },
+
+  async renderCode(params: { fileId: string; layerId?: string; sourceLayerId?: string; target: string }) {
+    integrationCalls.push({ method: "renderCode", ...params });
+    if (integrationFixtures.renderCodeError) throw integrationFixtures.renderCodeError;
+    return integrationFixtures.renderCode;
+  },
+
+  async getComponentStyleJson(fileId: string, layerId: string, sourceLayerId?: string) {
+    integrationCalls.push({ method: "getComponentStyleJson", fileId, layerId, sourceLayerId });
+    return integrationFixtures.componentStyleJson;
   },
 
   // 以下方法集成测试不应触达，触达即失败（尽早暴露误接线）。
