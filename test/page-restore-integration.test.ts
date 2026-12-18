@@ -182,3 +182,52 @@ test("④ 断点续跑：重新枚举后已完成层不重置，next 直接落�
   assert.equal(listResp.pageRestore.done, 1);
   void again; void dir;
 });
+
+test("占位符缺失时只刷新对应分区，去重后重试一次并落盘", async () => {
+  resetIntegrationFixtures();
+  resetForTest();
+  const dir = outDir("retry-media");
+  const code = "<span>@@SVG:S0#0@@</span>T0|1:3 T2|1:4";
+  integrationFixtures.applyDesignSequence = [
+    { patchedCode: code, report: { svgUnresolved: ["S0#0"], textUnresolved: ["T0|1:3", "T2|1:4"] } },
+    { patchedCode: "<span><svg/></span>已恢复", report: {} },
+  ];
+  const result = parse(await new ApplyDesignTool().execute({
+    fileId: "123", layerId: "M", sourceLayerId: "802:1", code, outDir: dir,
+  }));
+  assert.equal(result.success, true);
+  assert.deepEqual(integrationCalls.map(c => c.method), ["applyDesign", "getDesignSections", "getDesignSections", "applyDesign"]);
+  assert.deepEqual(integrationCalls.slice(1, 3).map(c => [c.sectionIndex, c.layerId, c.refresh]),
+    [[0, "802:1", true], [2, "802:1", true]]);
+  assert.equal(fs.readFileSync(result.filePath, "utf8"), "<span><svg/></span>已恢复");
+});
+
+test("重试后仍有占位符时保留已有文件，整页计划不推进", async () => {
+  resetIntegrationFixtures();
+  resetForTest();
+  const dir = outDir("retry-fails");
+  integrationFixtures.pageLayers = THREE_LAYERS;
+  await new GetPageLayersTool().execute({ fileId: "123", layerId: "M" });
+  const file = path.join(dir, "index.html");
+  fs.writeFileSync(file, "已有文件");
+  const params = { fileId: "123", layerId: "802:1", code: "@@SVG:S1#0@@", outDir: dir };
+  integrationFixtures.applyDesign = { patchedCode: params.code };
+  const response = await new ApplyDesignTool().execute(params);
+  assert.equal(response.isError, true);
+  assert.equal(integrationCalls.filter(c => c.method === "applyDesign").length, 2);
+  assert.equal(fs.readFileSync(file, "utf8"), "已有文件");
+  integrationFixtures.applyDesign = { patchedCode: "<svg/>" };
+  const ok = parse(await new ApplyDesignTool().execute(params));
+  assert.equal(ok.pageRestore.nextLayerId, "802:2");
+});
+
+test("缺失分区过多时拒绝无界重试", async () => {
+  resetIntegrationFixtures();
+  const code = Array.from({ length: 9 }, (_, i) => `@@SVG:S${i}#0@@`).join("");
+  integrationFixtures.applyDesign = { patchedCode: code };
+  const response = await new ApplyDesignTool().execute({
+    fileId: "123", layerId: "1:2", code, outDir: outDir("retry-limit"),
+  });
+  assert.equal(response.isError, true);
+  assert.deepEqual(integrationCalls.map(c => c.method), ["applyDesign"]);
+});

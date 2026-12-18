@@ -752,8 +752,10 @@ const createHttpUtil = () => {
       return response.data;
     },
 
-    async getDesignSections(fileId: string, layerId: string, sectionIndex?: number, fromPageParam?: boolean): Promise<DesignSectionsResponse> {
+    async getDesignSections(fileId: string, layerId: string, sectionIndex?: number, fromPageParam?: boolean, refresh = false): Promise<DesignSectionsResponse> {
       const key = dslCacheKey('sections', fileId, layerId, sectionIndex !== undefined ? String(sectionIndex) : 'list');
+      // 只刷新缺失的分区，保留其他图层的缓存和相同请求的并发去重。
+      if (refresh) dslResponseCache().delete(key);
       return withDslCache(key, async () => {
         const params: Record<string, any> = { fileId, layerId };
         if (sectionIndex !== undefined) params.sectionIndex = sectionIndex;

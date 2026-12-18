@@ -1,7 +1,7 @@
 import { formatToolError } from "../utils/format";
 import { z } from "zod";
 import { BaseTool } from "./base-tool";
-import { httpUtilInstance } from "../utils/api";
+import { httpUtilInstance, type ApplyDesignResponse } from "../utils/api";
 import { clearSectionWorkflow } from "./get-dsl";
 import { completeLayer, buildNextLayerInstruction } from "../utils/page-restore-tracker";
 import { writeFile, mkdir } from "fs/promises";
@@ -16,7 +16,8 @@ WHAT it does:
 1. Replaces every \`@@SVG:{svgShortKey}@@\` placeholder with the real high-precision \`<svg>\` markup from the SVG cache (character-for-character exact, no rounding).
 2. Replaces every \`T{sectionIndex}|{nodeId}\` text placeholder with the real long text from the text cache.
 3. Detects fabricated (hand-written) \`<path d="...">\` that were NOT injected via placeholders — reports them as errors.
-4. Writes the finalized code directly to \`{outDir}/{outputFileName}\` on disk.
+4. If placeholders are missing, refreshes up to eight affected sections and retries once. If any remain unresolved, stops without writing the file.
+5. Writes the finalized code directly to \`{outDir}/{outputFileName}\` on disk.
 
 CRITICAL — outDir is MANDATORY: Always provide outDir so the finalized code is written directly to disk. This ensures the server-injected data reaches the file WITHOUT any LLM re-processing. Do NOT copy the code back into your response and re-output it — that causes precision loss. The file written by this tool IS the final deliverable.
 
@@ -37,6 +38,17 @@ You can provide either:
 
 IMPORTANT: Call this tool with the COMPLETE code string. After the tool writes the file, you are DONE — do NOT output or edit the code further.
 `;
+
+// 兼容未附替换报告的服务端。只匹配约定的占位符，不把普通文本当成分区号。
+function missingKeys(result: ApplyDesignResponse): string[] {
+  const keys = new Set([...(result.report?.svgUnresolved ?? []), ...(result.report?.textUnresolved ?? [])]);
+  if (typeof result.patchedCode === "string") {
+    for (const match of result.patchedCode.matchAll(/@@SVG:([^@\n]+?)@@|T\d+\|[0-9:]+/g)) {
+      keys.add(match[1]?.trim() ?? match[0]);
+    }
+  }
+  return [...keys];
+}
 
 export class ApplyDesignTool extends BaseTool {
   get name() {
@@ -129,13 +141,34 @@ export class ApplyDesignTool extends BaseTool {
         throw new Error("outDir is required — the finalized code must be written directly to disk to prevent LLM re-processing");
       }
 
-      const result = await httpUtilInstance.applyDesign(
-        code,
-        finalFileId,
-        effectiveLayerId,
-        finalSourceLayerId,
-        targetLang
+      const apply = () => httpUtilInstance.applyDesign(
+        code, finalFileId, effectiveLayerId, finalSourceLayerId, targetLang
       );
+      let result = await apply();
+      let missing = missingKeys(result);
+      if (missing.length) {
+        const sections = new Set<number>();
+        for (const key of missing) {
+          const match = /^(?:S(\d+)[#:]|T(\d+)\|)/.exec(key);
+          if (match) {
+            const index = Number(match[1] ?? match[2]);
+            if (Number.isSafeInteger(index)) sections.add(index);
+          }
+        }
+        // 对大面积缺失要求重新拉取整套设计，避免一次调用触发无界请求。
+        if (sections.size > 0 && sections.size <= 8) {
+          for (const index of sections) {
+            await httpUtilInstance.getDesignSections(finalFileId, effectiveLayerId, index, undefined, true);
+          }
+          result = await apply();
+          missing = missingKeys(result);
+        }
+        if (missing.length) {
+          throw new Error(
+            `${missing.length} placeholder(s) unresolved. No file was written. Fetch the design sections again, verify the keys and retry.`
+          );
+        }
+      }
 
       // 服务端必须返回 patchedCode；缺失时给出清晰错误而非误导性的栈异常。
       const finalizedCode = result.patchedCode;
@@ -197,15 +230,6 @@ export class ApplyDesignTool extends BaseTool {
       // 优先透传服务端已算好的 warning/error（服务端 route 已按 svgUnresolved/textUnresolved 组装）。
       if (result.warning) response.warning = result.warning;
       if (result.error) response.error = result.error;
-      // 兜底：服务端未给 warning 时，用正确字段本地补（report 字段是 svgUnresolved/textUnresolved，
-      // 无 report.unresolved 字段——旧代码读它恒 undefined，警告永不触发）。
-      if (!response.warning) {
-        const unresolvedCount =
-          (report.svgUnresolved?.length || 0) + (report.textUnresolved?.length || 0);
-        if (unresolvedCount > 0) {
-          response.warning = `${unresolvedCount} placeholder(s) unresolved — check svgShortKey/text keys.`;
-        }
-      }
       const fabricated = report.fabricatedPaths ?? [];
       if (!response.error && fabricated.length > 0) {
         response.error = `${fabricated.length} fabricated path(s) detected — replace them with @@SVG:{svgShortKey}@@ placeholders and re-run.`;
