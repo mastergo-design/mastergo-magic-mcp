@@ -1,8 +1,43 @@
+import { currentSessionKey, sessionKey, sessionValue } from "../auth/tool-session";
 import axios, { AxiosRequestConfig } from "axios";
-import { parseToken, parseUrl, parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
+import { parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
+import { resolveBaseUrl, resolveAccessToken, maybeProactiveRefresh, forceRefreshTokens, isExpiredForRetry, wasRefreshed } from "../auth/token-source";
+import { loginCommand, patMigrationHint } from "../auth/auth-gate";
+import { create401RetryHandler } from "./api-401-retry";
+import { loadCredential } from "../auth/credential-store";
 import { applyToolPrefix } from "./tool-prefix";
 import https from "https";
 import { HttpsProxyAgent } from "https-proxy-agent";
+
+/**
+ * OAuth 凭证的 401 单次重试——逻辑在 ./api-401-retry（独立模块，可测），
+ * 这里只做 axios 接线：响应拦截器对全局 axios 生效，一处覆盖所有请求点。
+ */
+axios.interceptors.response.use(
+  (resp) => resp,
+  create401RetryHandler({
+    resolveCredential: (baseUrl) => {
+      const cred = resolveAccessToken(baseUrl);
+      return cred ? { token: cred.token, source: cred.source, sessionId: cred.cred?.sessionId } : null;
+    },
+    wasRefreshed,
+    forceRefresh: (baseUrl, sent) => forceRefreshTokens(baseUrl, sent).then((r) => r?.accessToken ?? null),
+    getBaseUrl: () => {
+      try {
+        return getBaseUrl();
+      } catch {
+        return "";
+      }
+    },
+    isCredentialExpired: (baseUrl) => {
+      const cred = loadCredential(baseUrl);
+      return !!cred && isExpiredForRetry(cred);
+    },
+    // PAT 撞 401：错误原样抛出的同时附迁移引导（error.mgAuthHint → formatToolError 透出）
+    patMigrationHint: (baseUrl) => patMigrationHint(baseUrl),
+    oauthLoginHint: (baseUrl) => `OAuth 授权未通过，请重新登录：${loginCommand(baseUrl)}`,
+  })
+);
 
 // Configure proxy from --proxy arg or HTTP_PROXY/HTTPS_PROXY env vars
 const proxyUrl =
@@ -243,11 +278,6 @@ export interface CodeResponse {
   [key: string]: any;
 }
 
-// Memoized: the header set is fixed at process boot (token env/argv + MG_EXTRA_HEADERS),
-// and this is called on every HTTP request. Callers spread the result into a new object,
-// so returning the shared cached reference is safe from mutation.
-let _commonHeaderCache: Record<string, string> | null = null;
-
 /**
  * 客户端自报身份：User-Agent 与 X-MG-Client，供服务端做来源统计。
  *
@@ -257,8 +287,40 @@ let _commonHeaderCache: Record<string, string> | null = null;
  * 数据驱动地推进 PAT 退役（P3 五步渐退）。
  *
  * 安全约束：自报头可被任何调用方伪造，仅用于服务端日志分析与统计，
- * 不构成鉴权或限流豁免依据（与 E8-S1「IP 类元数据不可信」同源原则）。
+ * 不构成鉴权或限流豁免依据（IP 类元数据不可信原则）。
  */
+// 静态头缓存：Content-Type/Accept/UA/自报头/自定义头在进程启动后不变，memo 安全。
+// ⚠ `X-MG-UserAccessToken` **不在**缓存里——OAuth 模式下 refresh 会轮换 token，
+// boot memo 会导致刷新后仍带旧 token（401 循环直到重启）。鉴权头每次请求现场求值。
+let _staticHeaderCache: Record<string, string> | null = null;
+
+function getStaticHeaders(): Record<string, string> {
+  if (_staticHeaderCache) return _staticHeaderCache;
+  _staticHeaderCache = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}${HOST_SUFFIX}`,
+    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}${HOST_SUFFIX}`,
+    ...getEffectiveHeaders(),
+  };
+  return _staticHeaderCache;
+}
+
+// 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
+export const getCommonHeader = (): Record<string, string> => {
+  const headers = { ...getStaticHeaders() };
+  // 每次请求求值鉴权 token（OAuth 凭证文件优先，回落 PAT）。
+  // 临期（<5min）时 fire-and-forget 触发主动续期，下一次请求即带新 token。
+  const baseUrl = getBaseUrl();
+  const resolved = resolveAccessToken(baseUrl);
+  const expected = currentSessionKey();
+  if (expected && (!resolved || expected !== sessionKey(baseUrl, resolved))) {
+    throw new Error("授权已变化，请重新调用工具。");
+  }
+  if (resolved?.source === "oauth_device") maybeProactiveRefresh(baseUrl);
+  if (resolved?.token) headers["X-MG-UserAccessToken"] = resolved.token;
+  return headers;
+};
 // 与 src/index.ts 的 McpServer version 同源（esbuild resolveJsonModule 打包）。
 import packageJson from "../../package.json";
 import { getHostInfo } from "./host-detect";
@@ -328,21 +390,6 @@ const HOST_SUFFIX = (() => {
   return "";
 })();
 
-// 导出：getComponentLink 等工具需要按「仅同域携带凭据」策略自行组头（SSRF 防护配套）。
-export const getCommonHeader = (): Record<string, string> => {
-  if (_commonHeaderCache) return _commonHeaderCache;
-  _commonHeaderCache = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "User-Agent": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version} node/${process.version}${HOST_SUFFIX}`,
-    "X-MG-Client": `${CLIENT_SELF_ID.name}/${CLIENT_SELF_ID.version}${HOST_SUFFIX}`,
-    "X-MG-UserAccessToken":
-      process.env.MG_MCP_TOKEN || process.env.MASTERGO_API_TOKEN || parseToken(),
-    ...getEffectiveHeaders(),
-  };
-  return _commonHeaderCache;
-};
-
 // Memoized: the base URL is fixed at process boot (API_BASE_URL env / --url argv)
 // and this is called on every HTTP request. A parse failure is NOT cached, so the
 // next call re-evaluates (and re-throws) — caching an error would make a bad state
@@ -351,7 +398,7 @@ let _baseUrlCache: string | null = null;
 // 导出：getComponentLink 需用它构造 SSRF 校验的 allowHosts（放行用户配置的部署地址）。
 export const getBaseUrl = (): string => {
   if (_baseUrlCache !== null) return _baseUrlCache;
-  const url = process.env.API_BASE_URL || parseUrl();
+  const url = resolveBaseUrl();
   try {
     // 解析URL
     const urlObj = new URL(url);
@@ -392,15 +439,15 @@ export const isSameHost = (a: string, b: string): boolean => {
 // shortLink → 解析结果 LRU 缓存：避免 section 工作流里同一短链重复 redirect。
 // stdio 长驻进程，缓存条目极少（一次会话只涉及少数设计稿），设 32 条上限防无限增长。
 const SHORT_LINK_CACHE_MAX = 32;
-const shortLinkCache = new Map<string, { fileId: string; layerId: string; sourceLayerId?: string; fromPageParam?: boolean }>();
+const shortLinkCache = sessionValue(() => new Map<string, { fileId: string; layerId: string; sourceLayerId?: string; fromPageParam?: boolean }>());
 /** LRU 写入：已有 key 先 delete 再 set 移到末尾；超容量淘汰最久未访问的 key。 */
 function cacheShortLink(key: string, value: { fileId: string; layerId: string; sourceLayerId?: string; fromPageParam?: boolean }): void {
-  if (shortLinkCache.has(key)) shortLinkCache.delete(key);
-  else if (shortLinkCache.size >= SHORT_LINK_CACHE_MAX) {
-    const oldest = shortLinkCache.keys().next().value;
-    if (oldest !== undefined) shortLinkCache.delete(oldest);
+  if (shortLinkCache().has(key)) shortLinkCache().delete(key);
+  else if (shortLinkCache().size >= SHORT_LINK_CACHE_MAX) {
+    const oldest = shortLinkCache().keys().next().value;
+    if (oldest !== undefined) shortLinkCache().delete(oldest);
   }
-  shortLinkCache.set(key, value);
+  shortLinkCache().set(key, value);
 }
 
 // getPageLayers 枚举结果缓存：LLM 拿到列表后常会「枚举→逐个还原」多次调用同一 page，
@@ -408,26 +455,26 @@ function cacheShortLink(key: string, value: { fileId: string; layerId: string; s
 // 短 TTL（60s）：兼顾「避免重复拉」与「画布上报后能较快看到新数据」。
 const PAGE_LAYERS_CACHE_TTL_MS = 60000;
 const PAGE_LAYERS_CACHE_MAX = 32;
-const pageLayersCache = new Map<string, { data: PageLayersResponse; ts: number }>();
+const pageLayersCache = sessionValue(() => new Map<string, { data: PageLayersResponse; ts: number }>());
 function getCachedPageLayers(key: string): PageLayersResponse | undefined {
-  const entry = pageLayersCache.get(key);
+  const entry = pageLayersCache().get(key);
   if (!entry) return undefined;
   if (Date.now() - entry.ts >= PAGE_LAYERS_CACHE_TTL_MS) {
-    pageLayersCache.delete(key);
+    pageLayersCache().delete(key);
     return undefined;
   }
   // LRU：命中后移到末尾。
-  pageLayersCache.delete(key);
-  pageLayersCache.set(key, entry);
+  pageLayersCache().delete(key);
+  pageLayersCache().set(key, entry);
   return entry.data;
 }
 function setCachedPageLayers(key: string, data: PageLayersResponse): void {
-  if (pageLayersCache.has(key)) pageLayersCache.delete(key);
-  else if (pageLayersCache.size >= PAGE_LAYERS_CACHE_MAX) {
-    const oldest = pageLayersCache.keys().next().value;
-    if (oldest !== undefined) pageLayersCache.delete(oldest);
+  if (pageLayersCache().has(key)) pageLayersCache().delete(key);
+  else if (pageLayersCache().size >= PAGE_LAYERS_CACHE_MAX) {
+    const oldest = pageLayersCache().keys().next().value;
+    if (oldest !== undefined) pageLayersCache().delete(oldest);
   }
-  pageLayersCache.set(key, { data, ts: Date.now() });
+  pageLayersCache().set(key, { data, ts: Date.now() });
 }
 
 /**
@@ -449,8 +496,8 @@ interface DslCacheEntry<T> {
   value: T;
   expiresAt: number;
 }
-const dslResponseCache = new Map<string, DslCacheEntry<any>>();
-const inflightRequests = new Map<string, Promise<any>>();
+const dslResponseCache = sessionValue(() => new Map<string, DslCacheEntry<any>>());
+const inflightRequests = sessionValue(() => new Map<string, Promise<any>>());
 
 function dslCacheKey(method: string, fileId: string, layerId: string, extra?: string): string {
   return `${method}:${fileId}:${layerId}${extra ? `:${extra}` : ''}`;
@@ -458,27 +505,27 @@ function dslCacheKey(method: string, fileId: string, layerId: string, extra?: st
 
 /** LRU 读取：命中时 delete+set 移到末尾；过期返回 undefined。 */
 function getDslCache<T>(key: string): T | undefined {
-  const entry = dslResponseCache.get(key);
+  const entry = dslResponseCache().get(key);
   if (!entry) return undefined;
   if (Date.now() > entry.expiresAt) {
-    dslResponseCache.delete(key);
+    dslResponseCache().delete(key);
     return undefined;
   }
   // LRU promote
-  dslResponseCache.delete(key);
-  dslResponseCache.set(key, entry);
+  dslResponseCache().delete(key);
+  dslResponseCache().set(key, entry);
   return entry.value as T;
 }
 
 /** LRU 写入：超容量淘汰最久未访问的 key。 */
 function setDslCache<T>(key: string, value: T): void {
-  if (dslResponseCache.has(key)) {
-    dslResponseCache.delete(key);
-  } else if (dslResponseCache.size >= DSL_RESPONSE_CACHE_MAX) {
-    const oldest = dslResponseCache.keys().next().value;
-    if (oldest !== undefined) dslResponseCache.delete(oldest);
+  if (dslResponseCache().has(key)) {
+    dslResponseCache().delete(key);
+  } else if (dslResponseCache().size >= DSL_RESPONSE_CACHE_MAX) {
+    const oldest = dslResponseCache().keys().next().value;
+    if (oldest !== undefined) dslResponseCache().delete(oldest);
   }
-  dslResponseCache.set(key, { value, expiresAt: Date.now() + DSL_RESPONSE_CACHE_TTL_MS });
+  dslResponseCache().set(key, { value, expiresAt: Date.now() + DSL_RESPONSE_CACHE_TTL_MS });
 }
 
 /**
@@ -496,7 +543,7 @@ async function withDslCache<T>(
   if (cached !== undefined) return cached;
 
   // 2. in-flight 去重：同 key 并发请求复用同一 Promise
-  const inflight = inflightRequests.get(key);
+  const inflight = inflightRequests().get(key);
   if (inflight) return inflight as Promise<T>;
 
   // 3. 执行请求
@@ -506,10 +553,10 @@ async function withDslCache<T>(
       return result;
     })
     .finally(() => {
-      inflightRequests.delete(key);
+      inflightRequests().delete(key);
     });
 
-  inflightRequests.set(key, promise);
+  inflightRequests().set(key, promise);
   return promise;
 }
 
@@ -541,12 +588,12 @@ export function matchCacheKey(key: string, fileId: string, layerId?: string): bo
  */
 export function invalidateDslResponseCache(fileId?: string, layerId?: string): void {
   if (!fileId) {
-    dslResponseCache.clear();
+    dslResponseCache().clear();
     return;
   }
-  for (const key of Array.from(dslResponseCache.keys())) {
+  for (const key of Array.from(dslResponseCache().keys())) {
     if (matchCacheKey(key, fileId, layerId)) {
-      dslResponseCache.delete(key);
+      dslResponseCache().delete(key);
     }
   }
 }
@@ -705,8 +752,10 @@ const createHttpUtil = () => {
       return response.data;
     },
 
-    async getDesignSections(fileId: string, layerId: string, sectionIndex?: number, fromPageParam?: boolean): Promise<DesignSectionsResponse> {
+    async getDesignSections(fileId: string, layerId: string, sectionIndex?: number, fromPageParam?: boolean, refresh = false): Promise<DesignSectionsResponse> {
       const key = dslCacheKey('sections', fileId, layerId, sectionIndex !== undefined ? String(sectionIndex) : 'list');
+      // 只刷新缺失的分区，保留其他图层的缓存和相同请求的并发去重。
+      if (refresh) dslResponseCache().delete(key);
       return withDslCache(key, async () => {
         const params: Record<string, any> = { fileId, layerId };
         if (sectionIndex !== undefined) params.sectionIndex = sectionIndex;
@@ -979,15 +1028,15 @@ const createHttpUtil = () => {
      *
      * /goto/ 短链需一次 redirect 请求解析目标 URL。LLM 在 section 工作流里会对同一
      * 设计稿反复传 shortLink（如调 48 次 getDesignSections），无缓存就是 48 次 redirect。
-     * 这里用进程级 LRU Map 缓存 shortLink → 解析结果，同一短链只请求一次。
+     * 这里用会话级 LRU Map 缓存 shortLink → 解析结果，同一短链只请求一次。
      * 非 shortLink 的普通 URL 是纯本地解析（无网络），无需缓存。
      */
     async extractIdsFromUrl(
       url: string
     ): Promise<{ fileId: string; layerId: string; sourceLayerId?: string; fromPageParam?: boolean }> {
       // shortLink 缓存命中：直接返回，跳过 redirect
-      if (url.includes("/goto/") && shortLinkCache.has(url)) {
-        return { ...shortLinkCache.get(url)! };
+      if (url.includes("/goto/") && shortLinkCache().has(url)) {
+        return { ...shortLinkCache().get(url)! };
       }
       let targetUrl = url;
 

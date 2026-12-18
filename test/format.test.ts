@@ -332,3 +332,22 @@ test("formatToolError: non-429 errors keep original behavior (no rateLimited fla
   assert.equal(parsed.rateLimited, undefined);
   assert.equal(parsed.code, "10017");
 });
+
+// ---- PAT → OAuth 迁移引导（mgAuthHint → authHint 字段透出）----
+
+test("formatToolError: surfaces mgAuthHint as authHint on 401 errors", () => {
+  const err = {
+    response: { status: 401, data: { message: "token invalid" } },
+    mgAuthHint: "run npx -y @mastergo/magic-mcp --login",
+  };
+  const parsed = JSON.parse(formatToolError(err, "getDsl")) as Record<string, unknown>;
+  assert.equal(parsed.authHint, "run npx -y @mastergo/magic-mcp --login");
+  assert.equal(parsed.message, "token invalid");
+});
+
+test("formatToolError: no authHint field when mgAuthHint is absent", () => {
+  const parsed = JSON.parse(
+    formatToolError({ response: { status: 401, data: { message: "x" } } }, "getDsl"),
+  ) as Record<string, unknown>;
+  assert.ok(!("authHint" in parsed), "无引导时不应出现 authHint 键");
+});
