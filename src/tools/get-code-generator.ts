@@ -16,7 +16,7 @@ import uikitWorkflow from "../markdown/ios-uikit-workflow.md";
  *
  * 取代「每端一个 workflow 工具」的复制模式：一个工具按 target 分发。
  * - android-xml：确定性路径。调服务端 POST /mcp/render-code 拿 {xml, shape, svg, img}，
- *   资源落盘到 res/drawable（shape/svg 直写文件，img 下载后落盘并回写 XML 引用），
+ *   资源落盘到 src/main/res/drawable（shape 和 vector 直写，图片下载失败时用透明色占位），
  *   写 assets-manifest.json，LLM 只做命名/结构润色，不改布局语义。
  * - 其余 target（android-compose/ios-swiftui/ios-uikit）：LLM 生成路径（Stage5）：
  *   本工具取 style JSON 落盘为组件 spec、投递对应端薄规范 md，并回 rules 引导
@@ -28,7 +28,7 @@ import uikitWorkflow from "../markdown/ios-uikit-workflow.md";
 const CODE_GENERATOR_TOOL_DESCRIPTION = `
 Generate native client code from a MasterGo design layer for a chosen target platform.
 Targets:
-- "android-xml": DETERMINISTIC. Calls the server render pipeline (DSL → JsonDom → Android XML); returns layout XML plus shape drawables and image/vector resources, persisted into your Android project (res/drawable). Use this when the user asks for Android XML / Android layout code. Do NOT hand-write the XML from DSL JSON — call this tool.
+- "android-xml": DETERMINISTIC. Calls the server render pipeline (DSL → JsonDom → Android XML); returns layout XML plus shape drawables and image/vector resources, persisted into your Android project (src/main/res/layout and src/main/res/drawable). Use this when the user asks for Android XML / Android layout code. Do NOT hand-write the XML from DSL JSON — call this tool.
 - "android-compose" / "ios-swiftui" / "ios-uikit": LLM-generated code path. This tool writes the platform spec + component JSON into .mastergo/ and returns rules; then follow getDesignSections → generate code → applyDesign with targetLang kotlin/swift.
 You must provide an absolute rootPath of the target project (Android app module root or iOS project root).
 When Android XML / Compose / iOS code is mentioned, actively call this tool with the matching target.
@@ -98,9 +98,16 @@ async function runWithConcurrency<T, R>(
 
 type CodeTarget = "android-xml" | "android-compose" | "ios-swiftui" | "ios-uikit";
 
+// 统一前缀规避数字开头和语言关键字，资源名同时用于文件名和 R.layout 字段。
+function layoutResourceName(feature: string): string {
+  const stem = feature.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return "mg_" + (stem || "render");
+}
+
 const TARGETS: Record<CodeTarget, { resourceDir: string; specFile: string; ext: string }> = {
-  "android-xml": { resourceDir: "res/drawable", specFile: "android-xml-workflow.md", ext: "xml" },
-  "android-compose": { resourceDir: "res/drawable", specFile: "android-compose-workflow.md", ext: "kt" },
+  "android-xml": { resourceDir: "src/main/res/drawable", specFile: "android-xml-workflow.md", ext: "xml" },
+  "android-compose": { resourceDir: "src/main/res/drawable", specFile: "android-compose-workflow.md", ext: "kt" },
   "ios-swiftui": { resourceDir: "Assets.xcassets", specFile: "ios-swiftui-workflow.md", ext: "swift" },
   "ios-uikit": { resourceDir: "Assets.xcassets", specFile: "ios-uikit-workflow.md", ext: "swift" },
 };
@@ -135,7 +142,7 @@ export class GetCodeGeneratorTool extends BaseTool {
     featureName: z
       .string()
       .optional()
-      .describe("Optional feature/module directory name under the resource dir. Defaults to the layer id stem."),
+      .describe("Optional feature name. Android layouts use mg_<normalized_name>.xml and default to the layer ID."),
   });
 
   async execute({
@@ -190,7 +197,8 @@ export class GetCodeGeneratorTool extends BaseTool {
         warnings.push(`getComponentStyleJson failed (${e?.message ?? String(e)}); fall back to getDesignSections DSL.`);
       }
 
-      const workflowFilePath = path.join(baseDir, spec.specFile);
+      // 用新路径投递修订后的规范，保留工作区中已有的旧版文件。
+      const workflowFilePath = path.join(baseDir, spec.specFile.replace(".md", "-v2.md"));
       if (!fs.existsSync(workflowFilePath)) fs.writeFileSync(workflowFilePath, workflowText);
       const componentSpecPath = specWritten ? path.join(baseDir, `${componentName}.json`) : null;
 
@@ -204,6 +212,7 @@ export class GetCodeGeneratorTool extends BaseTool {
             target,
             featureName: featureDirName,
             generatedAt: new Date().toISOString(),
+            assetsDownloaded: false,
             status: specWritten ? "spec-ready" : "spec-fallback-sections",
             summary: { discovered: 0, downloaded: 0, skipped: 0, failed: 0 },
             assets: [],
@@ -230,8 +239,11 @@ export class GetCodeGeneratorTool extends BaseTool {
                 componentSpecPath
                   ? `Component spec JSON at ${componentSpecPath} holds the style tree; also fetch section DSLs via getDesignSections for layout/icon/text fidelity.`
                   : `Component spec unavailable; use getDesignSections DSL as the source of truth.`,
-                `Place @@SVG:{svgShortKey}@@ / T{si}|{nodeId} placeholders inside double-quoted string literals for ${target} (e.g. Text("@@TEXT@@")), then call applyDesign with targetLang: "${lang}".`,
-                `Resource directory convention: ${spec.resourceDir}/${featureDirName}/. Download image resources there and reference them by asset name.`,
+                `Place T{si}|{nodeId} text placeholders inside double-quoted strings and call applyDesign with targetLang: "${lang}" and outputFileName ending in .${spec.ext}.`,
+                `No images or icons were downloaded. Export assets first, verify each file, then record it in ${manifestPath}. Never use SVG markup as an accessibility label.`,
+                target === "android-compose"
+                  ? `Put PNG/WebP or VectorDrawable XML directly in ${spec.resourceDir}/. Only reference verified R.drawable names.`
+                  : `Add each asset to ${spec.resourceDir}/<name>.imageset/ with Contents.json before using it.`,
               ],
               warnings,
             }),
@@ -259,7 +271,9 @@ export class GetCodeGeneratorTool extends BaseTool {
             type: "text" as const,
             text: JSON.stringify({
               error: `renderCode failed: ${err?.message ?? String(err)}`,
-              hint: "If the server is older than the render-code API, upgrade frontend-mcp-server first (server-first release order).",
+              hint: err?.response?.status === 400
+                ? "Check the file and layer IDs. The layer may have no renderable nodes."
+                : "If the server is older than the render-code API, upgrade frontend-mcp-server first (server-first release order).",
             }),
           },
         ],
@@ -281,6 +295,33 @@ export class GetCodeGeneratorTool extends BaseTool {
       };
     }
 
+    // Android 文件名必须与布局引用完全一致。旧版输出的相对路径和 SVG 不能直接交给 aapt2。
+    const shapes: Record<string, string> = rendered.resources?.shape ?? rendered.shape ?? {};
+    const vectors: Record<string, string> = rendered.resources?.vector ?? {};
+    const images: Record<string, string> = rendered.resources?.img ?? rendered.img ?? {};
+    const imgEntries = Object.entries(images);
+    const xmlAssets = [
+      ...Object.entries(shapes).map(([name, content]) => ({ name, content, kind: "shape" })),
+      ...Object.entries(vectors).map(([name, content]) => ({ name, content, kind: "vector" })),
+    ];
+    const names = [...xmlAssets.map(({ name }) => name), ...Object.keys(images)];
+    const drawableIds = new Set(names.map((name) => name.split(".")[0]));
+    const references = [...rendered.xml.matchAll(/android:(?:src|background)="@drawable\/([^"]+)"/g)];
+    if (
+      /android:(?:src|background)="\.\//.test(rendered.xml) ||
+      xmlAssets.some(({ name }) => !/^[a-z][a-z0-9_]*\.xml$/.test(name)) ||
+      imgEntries.some(([name, url]) => !/^[a-z][a-z0-9_]*\.(png|jpe?g|webp|gif)$/.test(name) || !url) ||
+      drawableIds.size !== names.length ||
+      references.some(([, id]) => !drawableIds.has(id))
+    ) {
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: JSON.stringify({
+          error: "Invalid or missing Android drawable. Update the render-code server and try again.",
+        }) }],
+      };
+    }
+
     const baseDir = path.resolve(rootPath, ".mastergo");
     const drawableDir = path.join(rootPath, spec.resourceDir);
     ensureDir(baseDir);
@@ -289,41 +330,21 @@ export class GetCodeGeneratorTool extends BaseTool {
     const assetRecords: Array<Record<string, any>> = [];
     const summary = { discovered: 0, downloaded: 0, skipped: 0, failed: 0, byFormat: {} as Record<string, number> };
 
-    // shape drawables：直写文件（内容已是完整 drawable XML）
-    const shapeObj: Record<string, string> = rendered.shape ?? {};
-    for (const [fileName, content] of Object.entries(shapeObj)) {
-      const safe = sanitizeFileName(fileName, "shape");
-      const dest = path.join(drawableDir, safe.endsWith(".xml") ? safe : `${safe}.xml`);
-      fs.writeFileSync(dest, String(content));
+    // 原始 SVG 仅用于预览，Android 资源目录只写入服务端生成的 XML。
+    for (const { name, content, kind } of xmlAssets) {
+      const dest = path.join(drawableDir, name);
+      fs.writeFileSync(dest, content);
       summary.discovered++;
       summary.downloaded++;
       summary.byFormat.xml = (summary.byFormat.xml ?? 0) + 1;
-      assetRecords.push({ name: safe, kind: "shape", localPath: dest, status: "downloaded" });
+      assetRecords.push({ name, kind, localPath: dest, status: "downloaded" });
     }
 
-    // svg 资源：直写 .svg 文件（图标以文件引用；vector drawable 转换属后续增强）
-    const svgObj: Record<string, string> = rendered.resources?.svg ?? rendered.svg ?? {};
-    for (const [fileName, content] of Object.entries(svgObj)) {
-      const safe = sanitizeFileName(fileName, "icon");
-      const dest = path.join(drawableDir, safe.endsWith(".svg") ? safe : `${safe}.svg`);
-      fs.writeFileSync(dest, String(content));
-      summary.discovered++;
-      summary.downloaded++;
-      summary.byFormat.svg = (summary.byFormat.svg ?? 0) + 1;
-      assetRecords.push({ name: safe, kind: "svg", localPath: dest, status: "downloaded" });
-    }
-
-    // 图片资源：下载落盘（SSRF 校验 + 原子写 + 并发上限，复用 Flutter 管线口径）
-    const imgObj: Record<string, string> = rendered.resources?.img ?? rendered.img ?? {};
-    const imgEntries = Object.entries(imgObj).filter(([, v]) => typeof v === "string" && v);
     summary.discovered += imgEntries.length;
-    const urlToLocal = new Map<string, string>();
-    await runWithConcurrency(imgEntries, DOWNLOAD_CONCURRENCY, async ([fileName, url]) => {
-      const safe = sanitizeFileName(fileName, "image");
+    await runWithConcurrency(imgEntries, DOWNLOAD_CONCURRENCY, async ([safe, url]) => {
       const dest = path.join(drawableDir, safe);
       try {
         await downloadFile(String(url), dest);
-        urlToLocal.set(String(url), safe);
         summary.downloaded++;
         const ext = safe.split(".").pop() ?? "png";
         summary.byFormat[ext] = (summary.byFormat[ext] ?? 0) + 1;
@@ -337,17 +358,17 @@ export class GetCodeGeneratorTool extends BaseTool {
       }
     });
 
-    // 资源引用：shape/svg 已在渲染侧生成 @drawable/<name>；图片 src 为资源名，
-    // 落盘名即引用名，无需回写（urlToLocal 仅供 manifest 对账）。
-    void urlToLocal;
-    const xml: string = rendered.xml;
+    // 只替换失败图片的属性，保留同名文本以及正常下载的资源。
+    const missing = new Set(failedAssets.map(({ name }) => name.split(".")[0]));
+    const xml = (rendered.xml as string).replace(
+      /(android:(?:src|background)=)"@drawable\/([a-z0-9_]+)"/g,
+      (attr, prefix, id) => missing.has(id) ? `${prefix}"@android:color/transparent"` : attr,
+    );
     for (const w of rendered.warnings ?? []) warnings.push(String(w));
 
-    const xmlFileName = `${featureDirName}.xml`;
-    const xmlPath = path.join(drawableDir, xmlFileName);
-    // 布局文件惯例在 res/layout；若工程有 res/layout 则写 there，否则 drawableDir 下同名 xml。
-    const layoutDir = path.join(rootPath, "res", "layout");
-    const finalXmlPath = fs.existsSync(path.join(rootPath, "res")) ? (ensureDir(layoutDir), path.join(layoutDir, xmlFileName)) : xmlPath;
+    const layoutDir = path.join(rootPath, "src", "main", "res", "layout");
+    ensureDir(layoutDir);
+    const finalXmlPath = path.join(layoutDir, layoutResourceName(featureDirName) + ".xml");
     fs.writeFileSync(finalXmlPath, xml.endsWith("\n") ? xml : `${xml}\n`);
 
     const manifestPath = path.join(baseDir, "assets-manifest.json");
@@ -383,10 +404,10 @@ export class GetCodeGeneratorTool extends BaseTool {
             ),
             rules: [
               `The layout XML at ${finalXmlPath} is the deliverable skeleton — you may polish ids/names/comments but do NOT change layout structure, sizes, or resource references.`,
-              `Shape drawables and SVG icons are already written under ${spec.resourceDir}/; image files were downloaded there too (see manifest).`,
+              `Shape and vector drawables are written under ${spec.resourceDir}/; image files were downloaded there too (see manifest).`,
               `An asset manifest is available at ${manifestPath} listing every resource and its status.`,
               ...(failedAssets.length > 0
-                ? [`WARNING: ${failedAssets.length} image(s) failed to download. See failedAssets; replace those references with placeholders in the layout.`]
+                ? [`WARNING: ${failedAssets.length} image(s) failed to download. Transparent placeholders were used. See failedAssets for details.`]
                 : []),
             ],
           }),

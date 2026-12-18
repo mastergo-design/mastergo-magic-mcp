@@ -4,7 +4,9 @@ globs:
 alwaysApply: true
 ---
 
-# MasterGo Android Compose Component Specification v1.0
+# MasterGo Android Compose Component Specification v2.0
+
+本工具只写入工作流、可用的组件规范和空资源清单，不下载图片或图标。生成代码前先导出资源，逐项核对文件后更新清单。无法导出的图标需明确报告，避免引用不存在的文件。
 
 ## Core Contents
 
@@ -23,7 +25,7 @@ Check if the Android project is properly initialized:
 - `settings.gradle*` / `build.gradle*` exists
 - An app module with `src/main/java/...` (or kotlin) sources
 - Compose BOM / `androidx.compose` dependencies present
-- `res/drawable` directory exists
+- `src/main/res/drawable` directory exists
 
 ### Recommended Project Structure
 
@@ -52,7 +54,7 @@ project-root/ (app module)
 | GROUP | `Box` | overlay container |
 | RECTANGLE | `Box` + background | |
 | TEXT | `Text` | textStyle from DSL font |
-| PATH (icon) | `Icon` (`painterResource`) or `Image` | svg resources are already on disk under `res/drawable` |
+| PATH (icon) | `Icon` (`painterResource`) or `Image` | 先导出成 PNG、WebP 或 VectorDrawable XML |
 | Image fill | `Image` (`painterResource`) | |
 
 ### Dimension Mapping
@@ -71,14 +73,15 @@ project-root/ (app module)
 
 ### Placeholder Rules (CRITICAL)
 
-- Icons: put `@@SVG:{svgShortKey}@@` placeholders **inside double-quoted string literals** only where a string is required (e.g. content descriptions). For visible icons prefer `painterResource(R.drawable.<name>)` with the already-downloaded drawable files — do not inline raw SVG.
+- 图标导出后确认文件存在，再用 `painterResource(R.drawable.<name>)`。无障碍描述使用可读文本，禁止填入 SVG 源码。
+
 - Long text: put `T{sectionIndex}|{nodeId}` inside the string literal exactly: `Text("T3|1:2")`. Then call `applyDesign` with `targetLang: "kotlin"`; the server escapes `\ " $` and newlines for the double-quoted literal.
 
 ### Image & Asset Handling
 
-1. Network URL fills → download to `res/drawable` (the codegen tool already does this; reference via `painterResource`).
+1. 图片直接写入 `src/main/res/drawable`，使用小写字母开头的资源名，不创建功能子目录。
 2. Dashed/gradient backgrounds → shape semantics via Compose `Brush`/`background` modifiers; do not emit CSS.
-3. SVG paths → drawable files on disk; never hand-write `<path d="...">` in Kotlin.
+3. 原始 SVG 必须先转为 VectorDrawable XML 或位图，不能直接存入 drawable。
 
 ---
 
@@ -103,7 +106,7 @@ Present the composable tree + state approach + resource list to the user; only p
 
 - [ ] Renders without overflow warnings
 - [ ] Colors/sizes/fonts match DSL values exactly
-- [ ] Images/icons display from `res/drawable` (no missing-resource errors)
+- [ ] Images/icons display from `src/main/res/drawable` (no missing-resource errors)
 - [ ] No raw CSS strings remain; no hand-written path data
 - [ ] Placeholder texts replaced via applyDesign (kotlin) — no `@@SVG:` / `T{si}|` residue
 - [ ] Interactive states (pressed/disabled/loading) visually distinct

@@ -4,7 +4,9 @@ globs:
 alwaysApply: true
 ---
 
-# MasterGo iOS SwiftUI Component Specification v1.0
+# MasterGo iOS SwiftUI Component Specification v2.0
+
+本工具只写入工作流、可用的组件规范和空资源清单，不下载图片或图标。生成代码前先导出资源，逐项核对文件后更新清单。无法导出的图标需明确报告，避免引用不存在的文件。
 
 ## Core Contents
 
@@ -70,11 +72,11 @@ project-root/
 ### Placeholder Rules (CRITICAL)
 
 - Long text: put `T{sectionIndex}|{nodeId}` inside the string literal exactly: `Text("T3|1:2")`. Then call `applyDesign` with `targetLang: "swift"`; the server escapes `\ "`, newlines, and prevents `\(... )` interpolation breakage.
-- Icons: prefer asset images (`Image("<name>")`) from `Assets.xcassets` (already downloaded). Do NOT inline SVG markup into Swift strings.
+- Icons: prefer asset images (`Image("<name>")`) from `Assets.xcassets`. Do NOT inline SVG markup into Swift strings.
 
 ### Image & Asset Handling
 
-1. Network URL fills → download into `Assets.xcassets/<name>.imageset` (codegen tool convention; reference via `Image("<name>")`).
+1. Network URL fills → download into `Assets.xcassets/<name>.imageset` （补齐 Contents.json，核实后再引用）.
 2. Dash/gradient backgrounds → SwiftUI `LinearGradient` / shape fills; no CSS.
 3. SVG paths → asset files on disk; never hand-write path data.
 

@@ -4,7 +4,9 @@ globs:
 alwaysApply: true
 ---
 
-# MasterGo iOS UIKit Component Specification v1.0
+# MasterGo iOS UIKit Component Specification v2.0
+
+本工具只写入工作流、可用的组件规范和空资源清单，不下载图片或图标。生成代码前先导出资源，逐项核对文件后更新清单。无法导出的图标需明确报告，避免引用不存在的文件。
 
 ## Core Contents
 
@@ -73,7 +75,7 @@ project-root/
 
 ### Image & Asset Handling
 
-1. Network URL fills → `Assets.xcassets/<name>.imageset` (codegen tool convention).
+1. Network URL fills → `Assets.xcassets/<name>.imageset` （补齐 Contents.json，核实后再引用）.
 2. Gradients → `CAGradientLayer` or shape layers; no CSS.
 3. Dashed borders → `CAShapeLayer` strokes if the design requires exact dashes.
 
