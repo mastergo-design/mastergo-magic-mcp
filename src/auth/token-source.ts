@@ -14,7 +14,7 @@
 import { currentSessionKey, loginKey } from "./tool-session";
 import { createHash } from "node:crypto";
 import { loadCredential, saveCredential, withCredentialLock, CLIENT_ID, type CredentialFile } from "./credential-store";
-import { OAuthError, refreshTokens } from "./device-flow";
+import { OAuthError, refreshTokens, grantedScopes } from "./device-flow";
 import { parseToken, parseUrl } from "../utils/args";
 
 export type AuthMode = "auto" | "pat" | "oauth_device";
@@ -134,6 +134,8 @@ async function renewCredential(baseUrl: string, current: CredentialFile): Promis
     ...current,
     accessToken: next.access_token,
     refreshToken: next.refresh_token,
+    scopes: grantedScopes(next.scope, current.scopes),
+    refreshExpiresIn: next.refresh_token_expires_in ?? current.refreshExpiresIn,
     expiresAt: Math.floor(Date.now() / 1000) + next.expires_in,
     updatedAt: new Date().toISOString(),
   });

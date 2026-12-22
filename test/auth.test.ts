@@ -22,6 +22,8 @@ import {
   pollForToken,
   refreshTokens,
   revokeGrant,
+  dedupeScopes,
+  grantedScopes,
   OAuthError,
   type Poster,
 } from "../src/auth/device-flow";
@@ -35,7 +37,6 @@ import {
   loginKeepText,
   CLI_SCOPES,
   resolveLoginScopes,
-  dedupeScopes,
   downgradeScopes,
   runStatus,
 } from "../src/auth/cli-commands";
@@ -409,13 +410,28 @@ test("refreshTokens: 成功轮换 / 失败抛 OAuthError", async () => {
   await assert.rejects(() => refreshTokens(BASE, CLIENT_ID, "mgd-rt-old", bad.poster), OAuthError);
 });
 
+test("未返回授权范围时保留原值，有返回时按实际权限去重", () => {
+  for (const scope of [undefined, null, "  "]) {
+    assert.deepEqual(grantedScopes(scope, ["profile"]), ["profile"]);
+  }
+  assert.deepEqual(grantedScopes(" mcp:connect  profile mcp:connect ", []), ["mcp:connect", "profile"]);
+});
+
 test("revokeGrant: revoked:true 幂等成功 / 非 200 语义抛错（假撤销不允许）", async () => {
   const ok = fakePoster([{ status: 200, data: { revoked: true, scope: "client_wide" } }]);
   await revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", ok.poster);
   await revokeGrant(BASE, CLIENT_ID, "mgd-rt-never-existed", ok.poster); // 幂等：不存在的 RT 也成功
 
-  const bad = fakePoster([{ status: 500, data: { error: "server_error" } }]);
-  await assert.rejects(() => revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", bad.poster), OAuthError);
+  for (const response of [
+    { status: 500, data: { error: "server_error" } },
+    { status: 503, data: { revoked: true, scope: "client_wide" } },
+    { status: 200, data: { revoked: false, scope: "client_wide" } },
+    { status: 200, data: { revoked: true } },
+    { status: 200, data: { revoked: true, scope: "token" } },
+  ]) {
+    const bad = fakePoster([response]);
+    await assert.rejects(() => revokeGrant(BASE, CLIENT_ID, "mgd-rt-x", bad.poster), OAuthError);
+  }
 });
 
 // ---- 文案红线（client_wide / 禁止自动重授权）----

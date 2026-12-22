@@ -35,7 +35,7 @@ async function setup(t, data) {
     if (req.url === "/api/v1/oauth/device/code") {
       return reply({ device_code: "test", user_code: "test", verification_uri_complete: url });
     }
-    if (req.url === "/api/v1/oauth/device/revoke") return reply({ revoked: true });
+    if (req.url === "/api/v1/oauth/device/revoke") return reply({ revoked: true, scope: "client_wide" }, state.revokeStatus);
     if (req.url === "/api/v1/oauth/device/token") {
       let body = "";
       for await (const chunk of req) body += chunk;
@@ -44,10 +44,10 @@ async function setup(t, data) {
         if (state.beforeRefresh) await state.beforeRefresh();
         if (state.unavailable) return reply({}, 503);
         if (state.reject) return reply({ error: "invalid_grant" }, 400);
-        return reply({ access_token: "renewed", refresh_token: "next", expires_in: 3600 });
+        return reply({ access_token: "renewed", refresh_token: "next", scope: state.refreshScope, expires_in: 3600 });
       }
       const id = ++state.login;
-      return reply({ access_token: "login-" + id, refresh_token: "refresh-" + id, expires_in: state.expired ? -1 : 3600 });
+      return reply({ access_token: "login-" + id, refresh_token: "refresh-" + id, scope: state.loginScope, expires_in: state.expired ? -1 : (state.lifetime ?? 3600) });
     }
     const token = req.headers["x-mg-useraccesstoken"];
     state.requests.push(token);
@@ -77,6 +77,24 @@ async function setup(t, data) {
 }
 
 const respond = (name, reply) => reply({ nodes: [{ name }] });
+
+test("登录和状态显示实际权限及到期时间，注销未确认时仍可重试", async t => {
+  const { state, cli } = await setup(t, respond);
+  state.lifetime = 120;
+  state.loginScope = "  mcp:connect   mcp:connect ";
+  const login = await cli("--login");
+  assert.match(login.stdout, /授权完成。scopes: mcp:connect$/m);
+  assert.doesNotMatch(login.stdout, /24 小时/);
+  state.revokeStatus = 503;
+  await assert.rejects(cli("--logout"), { code: 1 });
+  const status = await cli("--status");
+  assert.match(status.stdout, /scopes：mcp:connect$/m);
+  assert.match(status.stdout, /访问令牌到期时间：.+/);
+  assert.doesNotMatch(status.stdout, /24h/);
+  state.revokeStatus = 200;
+  await cli("--logout");
+  assert.match((await cli("--status")).stdout, /本地凭证：无/);
+});
 
 test("同一图层从静态令牌切到登录、重新登录再注销，缓存随会话隔离", async t => {
   const { start, cli, state } = await setup(t, respond);
@@ -122,10 +140,13 @@ test("双进程同时用过期凭证请求，续期一次且两次首调用都�
   });
   state.expired = true;
   state.beforeRefresh = () => both.ready;
+  state.refreshScope = "mcp:connect";
   await cli("--login");
+  assert.match((await cli("--status")).stdout, /scopes：mcp:connect profile$/m);
   const clients = await Promise.all([start(), start()]);
   assert.deepEqual(await Promise.all(clients.map(read => read())), ["renewed", "renewed"]);
   assert.equal(state.refreshes, 1);
+  assert.match((await cli("--status")).stdout, /scopes：mcp:connect$/m);
   assert.deepEqual(state.requests.sort(), ["login-1", "login-1", "renewed", "renewed"]);
   assert.equal(await clients[0](), "renewed");
   assert.equal(state.requests.length, 4, "正常续期保留同一登录的缓存");

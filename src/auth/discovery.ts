@@ -1,23 +1,12 @@
 /**
  * AS 元数据发现（RFC 8414）：从 `/.well-known/oauth-authorization-server` 取端点。
  *
- * 用途：抹平「服务端元数据宣告的端点」与「客户端硬编码路径」漂移的风险——
- * LEM 在 !4906 起宣告 device_authorization_endpoint / revocation_endpoint，
- * 私有化部署或网关加前缀时硬编码路径会静默失效，而回归脚本只测端点本身可用、
- * 测不到客户端用没用对路径。CLI 主动路径（--login / --logout）先发现再回落。
- *
- * 边界（刻意收窄，勿扩大）：
- * - 只作用于 CLI 主动命令；token 刷新热路径（401 / 临期）保持硬编码——
- *   LEM `site.go` 对 /oauth/token 与 /oauth/device/token 双挂同 handler，
- *   已承诺永久兼容；热路径多一次网络往返得不偿失。
- * - 发现失败（404 / content-type 非 JSON / 字段缺失 / 网络错）一律静默回落硬编码，
- *   不阻断登录。这是增强不是前置依赖。
- * - `MASTERGO_MCP_DISCOVERY=off` 可整体关闭（排障用）。
- *
- * 本模块不 import api.ts / cli-commands.ts（避免循环依赖），fetch 由调用方注入。
+ * 登录和注销只采用当前部署发布的同源端点，支持私有部署自定义路径。
+ * 发现失败或关闭时回落到当前部署的默认路径。自动续期仍使用兼容的设备流端点。
+ * 可设置 MASTERGO_MCP_DISCOVERY=off 关闭发现。
  */
 
-/** 发现到的端点。相对路径会按 issuer 解析为绝对 URL。 */
+/** 发现到的端点。只接受同源的绝对 URL。 */
 export interface DiscoveredEndpoints {
   deviceAuthorization: string;
   revocation: string;
@@ -40,6 +29,7 @@ export const defaultFetcher: MetadataFetcher = async (url, timeoutMs) => {
     const resp = await fetch(url, {
       headers: { Accept: "application/json" },
       signal: controller.signal,
+      redirect: "manual",
     });
     let data: any = null;
     try {
@@ -65,14 +55,10 @@ export function isDiscoveryEnabled(): boolean {
   return raw !== "off" && raw !== "false" && raw !== "0";
 }
 
-function isHttpsUrl(value: unknown): value is string {
-  if (typeof value !== "string" || !value) return false;
-  try {
-    const u = new URL(value);
-    return u.protocol === "http:" || u.protocol === "https:";
-  } catch {
-    return false;
-  }
+function isTrustedEndpoint(value: unknown, base: URL): value is string {
+  if (typeof value !== "string") return false;
+  const url = new URL(value);
+  return url.origin === base.origin && !url.username && !url.password && !url.hash;
 }
 
 /**
@@ -97,8 +83,11 @@ export async function discoverEndpoints(
     const deviceAuthorization = data.device_authorization_endpoint;
     const revocation = data.revocation_endpoint;
     const token = data.token_endpoint;
-    // 三个端点必须齐全且为绝对 URL，否则视为元数据不完整（回落硬编码）。
-    if (!issuer || !isHttpsUrl(deviceAuthorization) || !isHttpsUrl(revocation) || !isHttpsUrl(token)) {
+    const base = new URL(origin);
+    if ((base.protocol !== "https:" && base.protocol !== "http:") ||
+        issuer !== origin || !isTrustedEndpoint(issuer, base) || base.search ||
+        !isTrustedEndpoint(deviceAuthorization, base) || !isTrustedEndpoint(revocation, base) ||
+        !isTrustedEndpoint(token, base)) {
       return null;
     }
     return { deviceAuthorization, revocation, token, issuer };

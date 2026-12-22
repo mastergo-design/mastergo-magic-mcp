@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 
 import {
   discoverEndpoints,
@@ -7,7 +8,7 @@ import {
   isDiscoveryEnabled,
   type MetadataFetcher,
 } from "../src/auth/discovery";
-import { defaultEndpoints } from "../src/auth/device-flow";
+import { defaultEndpoints, defaultPoster } from "../src/auth/device-flow";
 
 const BASE = "https://mg.example.com";
 
@@ -58,6 +59,48 @@ test("discoverEndpoints: 缺字段 / 非绝对 URL → null", async () => {
   assert.equal(await discoverEndpoints(BASE, fetcher(broken)), null);
   const missing = { issuer: BASE, device_authorization_endpoint: META.device_authorization_endpoint };
   assert.equal(await discoverEndpoints(BASE, fetcher(missing)), null);
+});
+
+test("discoverEndpoints: 签发方不匹配或任一端点不可信时整体回落", async () => {
+  const fallback = defaultEndpoints(BASE);
+  for (const change of [
+    { issuer: "https://other.example.com" },
+    { issuer: BASE + "/other" },
+    { issuer: BASE + "?other" },
+    { token_endpoint: "https://other.example.com/token" },
+    { device_authorization_endpoint: "http://mg.example.com/code" },
+    { revocation_endpoint: "https://mg.example.com:9443/revoke" },
+    { revocation_endpoint: "https://user@mg.example.com/revoke" },
+    { token_endpoint: BASE + "/token#fragment" },
+  ]) {
+    const result = await discoverEndpoints(BASE, fetcher({ ...META, ...change }));
+    assert.equal(result, null, JSON.stringify(change));
+    assert.deepEqual(chooseEndpoints(result, fallback), fallback);
+  }
+});
+
+test("discoverEndpoints: 保留同源的私有部署路径，允许签发方末尾斜杠", async () => {
+  const token = BASE + "/gateway/oauth/token";
+  const result = await discoverEndpoints(BASE, fetcher({ ...META, issuer: BASE + "/", token_endpoint: token }));
+  assert.equal(result?.token, token);
+  assert.equal(result?.issuer, BASE);
+});
+
+test("发现请求和设备流表单都不跟随重定向", async t => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    if (req.url === "/redirected") return res.writeHead(200).end();
+    res.writeHead(307, { Location: "/redirected" }).end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  assert.equal(await discoverEndpoints(base), null);
+  assert.equal((await defaultPoster(base + "/token", { grant_type: "refresh_token" })).status, 307);
+  assert.deepEqual(requests, ["/.well-known/oauth-authorization-server", "/token"]);
 });
 
 test("discoverEndpoints: fetch 抛错（网络不通）→ null（静默回落）", async () => {

@@ -99,21 +99,21 @@ Two different lifetimes are involved — this is the most common source of confu
 
 | | Access token | Authorization (refresh token) |
 |---|---|---|
-| Lifetime | ~24 hours | long (configurable per deployment, 30 days by default) |
+| Lifetime | `expires_in` | `refresh_token_expires_in` |
 | What it means | a short-lived key attached to each request | how long your login survives **without being used** |
 | What you do | nothing — it renews itself | nothing, as long as you use the tool now and then |
 
 The CLI renews short-lived access tokens during use. Run `--status` to check the current credential and its expiry.
 
 ```
-凭证详情：access token 约 24h 轮换（12/8/2026, 4:19:17 PM 前自动续期）
+访问令牌到期时间：12/8/2026, 4:19:17 PM
 授权状态：已登录（持续使用自动保持有效）
 ```
 
 When the access token has expired, the next tool request will attempt renewal.
 
 ```
-凭证详情：access token 约 24h 轮换（当前已过期）
+访问令牌到期时间：12/8/2026, 4:19:17 PM（当前已过期）
 授权状态：已登录（access token 已到期，下次请求将尝试自动续期）
 ```
 

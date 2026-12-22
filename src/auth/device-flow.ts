@@ -32,6 +32,23 @@ export function defaultEndpoints(baseUrl: string): OAuthEndpoints {
   };
 }
 
+export function dedupeScopes(input: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    const scope = raw.trim();
+    if (!scope || seen.has(scope)) continue;
+    seen.add(scope);
+    out.push(scope);
+  }
+  return out.sort();
+}
+
+/** 登录和续期都以实际授予的权限为准。旧服务未返回时沿用原值。 */
+export function grantedScopes(scope: unknown, fallback: string[]): string[] {
+  return typeof scope === "string" && scope.trim() ? dedupeScopes(scope.split(/\s+/)) : fallback;
+}
+
 /** 设备流六要素（一键链接依赖 verification_uri_complete）。 */
 export interface DeviceCodeResponse {
   device_code: string;
@@ -81,6 +98,7 @@ export const defaultPoster: Poster = async (url, form) => {
   const resp = await axios.post(url, new URLSearchParams(form).toString(), {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     timeout: 30_000,
+    maxRedirects: 0, // 避免重定向把授权码或刷新令牌转发到未经校验的地址。
     validateStatus: () => true, // 交给轮询状态机按 body 分诊
   });
   return { status: resp.status, data: resp.data };
@@ -201,13 +219,12 @@ export async function revokeGrant(
   post: Poster = defaultPoster,
   endpoints: OAuthEndpoints = defaultEndpoints(baseUrl)
 ): Promise<void> {
-  const { data } = await post(endpoints.revocation, {
+  const { status, data } = await post(endpoints.revocation, {
     client_id: clientId,
     refresh_token: refreshToken,
   });
-  // 幂等契约：无论 RT 是否存在，成功都是 200 {"revoked":true,...}；
-  // 非 200 视为失败（5xx = 服务端删除失败，客户端保留凭证可重试）。
-  if (data?.revoked !== true) {
+  // 仅在服务端确认整个客户端的授权已撤销后，才允许调用方删除本地凭证。
+  if (status !== 200 || data?.revoked !== true || data.scope !== "client_wide") {
     throw new OAuthError(data?.error ?? "revoke_failed", data?.error_description);
   }
 }

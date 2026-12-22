@@ -19,7 +19,7 @@ import {
   type CredentialFile,
 } from "./credential-store";
 import {
-  startDeviceFlow, pollForToken, revokeGrant, OAuthError,
+  startDeviceFlow, pollForToken, revokeGrant, OAuthError, dedupeScopes, grantedScopes,
   defaultPoster, defaultEndpoints, type OAuthEndpoints,
 } from "./device-flow";
 import {
@@ -83,18 +83,6 @@ export const CLI_SCOPES = ["profile", "mcp:connect"];
 export function resolveLoginScopes(explicit: string[] | undefined, existing: string[] | undefined): string[] {
   if (explicit && explicit.length > 0) return explicit;
   return dedupeScopes([...(existing ?? []), ...CLI_SCOPES]);
-}
-
-export function dedupeScopes(input: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of input) {
-    const scope = raw.trim();
-    if (!scope || seen.has(scope)) continue;
-    seen.add(scope);
-    out.push(scope);
-  }
-  return out.sort();
 }
 
 /**
@@ -206,7 +194,7 @@ export async function runLogin(): Promise<number> {
     clientId: CLIENT_ID,
     accessToken: token.access_token,
     refreshToken: token.refresh_token,
-    scopes,
+    scopes: grantedScopes(token.scope, scopes),
     expiresAt: nowUnix() + token.expires_in,
     refreshExpiresIn: token.refresh_token_expires_in || 0,
     authSource: "oauth_device",
@@ -223,11 +211,9 @@ export async function runLogin(): Promise<number> {
   }
   await withCredentialLock(baseUrl, () => saveCredential(baseUrl, cred));
 
-  console.log(`授权完成。scopes: ${scopes.join(" ")}`);
+  console.log(`授权完成。scopes: ${cred.scopes.join(" ")}`);
   console.log(loginKeepText(cred.refreshExpiresIn || 0));
-  console.log(
-    `凭证详情：当前 access token 约 24 小时轮换一次（${formatUnix(cred.expiresAt)} 前自动续期），无需任何手动操作。`
-  );
+  console.log(`访问令牌到期时间：${formatUnix(cred.expiresAt)}`);
   console.log("");
   console.log(mcpConfigHint(baseUrl));
   return 0;
@@ -326,9 +312,7 @@ export async function runStatus(online: boolean): Promise<number> {
   } else {
     console.log(`本地凭证：oauth_device（clientId: ${cred.clientId}）`);
     console.log(`scopes：${cred.scopes.join(" ")}`);
-    console.log(
-      `凭证详情：access token 约 24h 轮换（${isExpired(cred) ? "当前已过期" : `${formatUnix(cred.expiresAt)} 前自动续期`}）`
-    );
+    console.log(`访问令牌到期时间：${formatUnix(cred.expiresAt)}${isExpired(cred) ? "（当前已过期）" : ""}`);
     if (mode === "pat") {
       console.log("授权状态：当前模式只使用静态令牌");
     } else {
