@@ -2,6 +2,15 @@
 
 > 本文件由 GitHub Releases 自动生成，请勿手动编辑；发版后由 CI（.github/workflows/publish.yml）自动更新。
 
+## v0.3.1 (2026-12-25)
+
+## What's Changed
+* fix(codegen): 隔离多端产物并按平台转码和交付原生资源 by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/156
+
+
+**Full Changelog**: https://github.com/mastergo-design/mastergo-magic-mcp/compare/v0.3.0...v0.3.1
+
+
 ## v0.3.0 (2026-12-25)
 
 ## What's Changed
