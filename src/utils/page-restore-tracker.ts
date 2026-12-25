@@ -31,7 +31,10 @@ export interface PlannedLayer {
 type LayerStatus = "pending" | "in_progress" | "done" | "failed";
 
 /** 一个页（或父容器）的还原计划。 */
+export type PageTarget = "html" | "android-xml" | "android-compose" | "ios-swiftui" | "ios-uikit" | "flutter";
+
 interface PageRestorePlan {
+  target: PageTarget;
   fileId: string;
   /** 枚举时的 page/容器 layerId（仅用于诊断）。 */
   pageLayerId: string;
@@ -73,10 +76,12 @@ export function startPageRestore(
   pageLayerId: string,
   layers: PlannedLayer[],
   pageName?: string,
+  target: PageTarget = "html",
 ): void {
   if (layers.length === 0) return;
   const key = planKey(fileId, pageLayerId);
-  const prev = plans().get(key);
+  const existing = plans().get(key);
+  const prev = existing?.target === target ? existing : undefined;
   // 断点续跑：重新枚举后同 layerId 的已完成态保留，其余重置 pending。
   const prevDone = new Set<string>();
   if (prev) {
@@ -89,6 +94,7 @@ export function startPageRestore(
     fileId,
     pageLayerId,
     pageName,
+    target,
     layers,
     statuses,
     outDir: prev?.outDir,
@@ -144,13 +150,14 @@ export function failLayer(fileId: string, layerId: string): PageRestorePlan | nu
 }
 
 /** 文件名建议：图层名清洗为安全文件名，冲突时追加 layerId 尾段。 */
-export function suggestFileName(name: string, layerId: string): string {
+export function suggestFileName(name: string, layerId: string, target: PageTarget = "html"): string {
+  const ext = { html: "html", "android-xml": "xml", "android-compose": "kt", "ios-swiftui": "swift", "ios-uikit": "swift", flutter: "dart" }[target];
   const cleaned = (name || "")
     .replace(/[\\/:*?"<>|\s]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
-  const tail = layerId.split(":").pop() || layerId;
-  return cleaned ? `${cleaned}-${tail}.html` : `layer-${tail}.html`;
+  const tail = target === "html" ? layerId.split(":").pop() || layerId : layerId.replace(/[^a-zA-Z0-9]/g, "_");
+  return `${cleaned || "layer"}-${tail}.${ext}`;
 }
 
 /**
@@ -199,7 +206,7 @@ export function buildPageRestorePayload(
   };
   if (next) {
     payload.nextLayerId = next.layer.layerId;
-    payload.nextFileName = suggestFileName(next.layer.name, next.layer.layerId);
+    if (plan.target !== "android-xml") payload.nextFileName = suggestFileName(next.layer.name, next.layer.layerId, plan.target);
   }
   if (plan.outDir) payload.outDir = plan.outDir;
   return payload;
@@ -224,12 +231,21 @@ export function buildNextLayerInstruction(
       instruction:
         `PAGE RESTORE COMPLETE: ${done}/${plan.layers.length} layers restored to separate files` +
         (failed > 0 ? `, ${failed} layer(s) skipped due to errors (10017 oversized etc.)` : "") +
-        `. Verify each file opens standalone, then report the file list to the user.`,
+        (plan.target === "html" ? ". Verify each file opens standalone, then report the file list to the user." : ". Verify the project builds and report any missing assets."),
       allDone: true,
     };
   }
   const dirHint = plan.outDir ? ` (reuse outDir "${plan.outDir}")` : "";
-  const fileName = suggestFileName(next.layer.name, next.layer.layerId);
+  const fileName = suggestFileName(next.layer.name, next.layer.layerId, plan.target);
+  if (plan.target !== "html") {
+    return {
+      instruction: `Continue ${plan.target} for layerId=${next.layer.layerId} in fileId=${plan.fileId}. ` +
+        (plan.target === "flutter" ? "Use the Flutter workflow." : `Call getCodeGenerator with target ${plan.target}.`) +
+        (plan.target === "android-xml" ? " Use the returned layoutXml path." : ` Follow the same workflow and applyDesign${dirHint} to "${fileName}".`),
+      allDone: false,
+      next: { layerId: next.layer.layerId, name: next.layer.name, fileName },
+    };
+  }
   return {
     instruction:
       `CONTINUE PAGE RESTORE — next layer [${next.index + 1}/${plan.layers.length}]: ` +

@@ -34,6 +34,7 @@ Example: { "fileId": "123", "layerId": "456:789" }
 
 Mode 2 — Get section DSL (sectionIndex provided):
 Returns the full DSL for ONE specific section.
+- Kotlin/Swift: use verified native image assets and applyDesign for text. The SVG placeholder steps apply only to HTML/Vue/Flutter.
 - PATH nodes carry a \`svgShortKey\` field (a short sequential ID like \`S0#0\`, \`S0#1\`). The SVG markup is NOT in the DSL. Place \`@@SVG:{svgShortKey}@@\` where each icon goes, then call \`mcp__applyDesign\` at the end to inject the real high-precision SVG. NEVER hand-write \`<path d="...">\`.
 - CRITICAL: After generating the complete code with all \`@@SVG:{svgShortKey}@@\` placeholders, call \`mcp__applyDesign\` to replace them with real SVG. Skipping this WILL cause missing icons.
 - INSTANCE nodes with a \`_variantProps\` object carry semantic state labels. Compare these across sibling instances to determine active/selected/hovered states — do NOT default to the first item.
@@ -46,9 +47,9 @@ IMPORTANT workflow:
 3. YOU MUST REQUEST ALL SECTIONS. Do NOT skip any section index — missing sections WILL cause missing content.
 4. textPreview helps distinguish same-looking sections: "系统信息", "权限设置", "基本设置" — all may have nodeCount=3 and empty name but DIFFERENT textPreview. They are individual menu items, NOT duplicates.
 5. Fetch sections in batches of 3-5 CONCURRENT calls (3-5 separate single-sectionIndex calls in parallel), wait for all results, then send the next batch. Each call has exactly one sectionIndex.
-6. After fetching all sections, generate code with \`@@SVG:{svgShortKey}@@\` placeholders for every PATH node, then call \`mcp__applyDesign\` to inject real SVG.
+6. For HTML/Vue/Flutter, after fetching all sections, generate code with \`@@SVG:{svgShortKey}@@\` placeholders for every PATH node, then call \`mcp__applyDesign\` to inject real SVG.
 7. Count your requests. If totalSections=48, you must make exactly 48 sectionIndex calls (each with a SINGLE integer). Keep a checklist and do NOT stop early.
-8. Generate the complete HTML with all SVG placeholders, then call \`mcp__applyDesign\` as the FINAL step.
+8. Generate code for the requested platform, then call \`mcp__applyDesign\` as the FINAL step.
 
 DO NOT call mcp__getDsl after completing this workflow — all data is already provided.
 If this tool is unavailable on an old server (HTTP 404), fall back to mcp__getDsl. For error code
@@ -123,8 +124,8 @@ const DSL_RULES: string[] = [
     "CRITICAL — DO NOT NORMALIZE TYPOGRAPHY: never round font sizes or unify sibling text to a \"nicer\" size (e.g. turning a 36px bold figure into 16px to match its neighbours). The design's font values are the only truth. If the design itself looks inconsistent, reproduce it faithfully and list the inconsistency in the delivery notes instead of silently fixing it.",
     "componentDocumentLinks is a list of frontend component documentation links. When it exists and is not empty, use mcp__getComponentLink to get the documentation.",
     "",
-    "CRITICAL — SVG FROM PATH NODES (MUST FOLLOW): Every PATH node has a `svgShortKey` field (a short sequential ID like `S0#0`, `S0#1`). The SVG markup is NOT in the DSL. You MUST place a placeholder `@@SVG:{svgShortKey}@@` where each icon goes, then call `mcp__applyDesign` at the end to inject the real high-precision SVG. NEVER hand-write `<path d=\"...\">` — the DSL does NOT contain path data. NEVER leave a PATH node unrendered — every icon MUST have a `@@SVG:{svgShortKey}@@` placeholder.",
-    "CRITICAL — RENDER EVERY ICON IN PATH NODES: Every PATH node has a `svgShortKey`. Place `@@SVG:{svgShortKey}@@` for each — sidebar menu icons, table header sort/filter/search icons, pagination prev/next/refresh icons, and action buttons. A header cell or menu item showing only plain text is a fidelity defect. After ALL placeholders are placed, call `mcp__applyDesign` to replace them with real SVG.",
+    "Kotlin/Swift: use verified native assets for icons. HTML/Vue/Flutter only: CRITICAL — SVG FROM PATH NODES (MUST FOLLOW): Every PATH node has a `svgShortKey` field (a short sequential ID like `S0#0`, `S0#1`). The SVG markup is NOT in the DSL. You MUST place a placeholder `@@SVG:{svgShortKey}@@` where each icon goes, then call `mcp__applyDesign` at the end to inject the real high-precision SVG. NEVER hand-write `<path d=\"...\">` — the DSL does NOT contain path data. NEVER leave a PATH node unrendered — every icon MUST have a `@@SVG:{svgShortKey}@@` placeholder.",
+    "Kotlin/Swift: use verified native assets for icons. HTML/Vue/Flutter only: CRITICAL — RENDER EVERY ICON IN PATH NODES: Every PATH node has a `svgShortKey`. Place `@@SVG:{svgShortKey}@@` for each — sidebar menu icons, table header sort/filter/search icons, pagination prev/next/refresh icons, and action buttons. A header cell or menu item showing only plain text is a fidelity defect. After ALL placeholders are placed, call `mcp__applyDesign` to replace them with real SVG.",
     "",
     "CRITICAL — `_textFromComponentDefault` TEXT handling: TEXT nodes with `_textFromComponentDefault: true` carry copy inherited from the component library default — nobody typed it in THIS design. This is a HINT, NOT an omission order. Keep defaults that are structural or real (required marks like `*`, units, symbols, real-looking labels such as `网约车运输证`); replace only obvious filler copy (e.g. `按钮文案`, `请输入`, `请选择`) with wording implied by the surrounding context, or drop it when the layout reads better without it. NEVER delete a text just because it carries this flag — measured on a real file, `*`, `必填` and `上传网约车运输证` are all component defaults yet real content.",
     "CRITICAL — _placeholder TEXT handling: TEXT nodes with `_placeholder: true` (their text matches an input-hint boilerplate word such as 请输入 / 请选择, plus any team-configured boilerplate words) are listed in `dsl.placeholderTexts`. These are component-library boilerplate — NOT real column headers, labels, or data. Do NOT render them as table headers, column names, or visible UI labels. They appear alongside real text in the same section (e.g. a header cell has both realTitle='用户名称' and placeholder='Hillstone Design') — render ONLY the real title, omit the placeholder. EXCEPTION: if a placeholder text is the SOLE text in its section AND it reads as a legitimate brand name or page title (e.g. '智源智能安全运营平台'), it may be real content — render it in its proper context (logo area, page title), never as a table header.",
@@ -140,7 +141,7 @@ const DSL_RULES: string[] = [
     "CRITICAL — `_svgUnavailable: true` PATH nodes have NO vector data (instance-internal paths / system status-bar glyphs) and intentionally carry no `svgShortKey`. Render a minimal approximation at the node's layoutStyle size and note it in a comment. NEVER reuse a `svgShortKey` from another node or section — a mismatched viewBox renders the wrong icon at the wrong size.",
     "CRITICAL — ICON-TO-NODE BINDING: match PATH nodes to their UI position by the node's ancestor name. A PATH node under a menu item belongs in that menu's icon slot; one under a button/refresh belongs in that button. NEVER substitute a memorized icon — use the exact `@@SVG:{svgShortKey}@@` from the PATH node in its section. NEVER reuse a svgShortKey from a different section.",
     "CRITICAL — TEXT PROVENANCE SELF-CHECK: before finalizing output, verify every visible text string exists in allTexts. If you emit MORE distinct strings than allTexts.length, you are hallucinating. Typical hallucinations: fabricated table headers, invented data, brand tokens, generic labels not in the design.",
-    "CRITICAL — DO NOT SKIP SECTION DSL FETCH: the section LIST response is ONLY a directory (id/name/nodeCount/textPreview). It does NOT contain DSL nodes, rowTexts, or any rendering data. You CANNOT generate correct HTML from the list alone. You MUST call mcp__getDesignSections with sectionIndex=0, then 1, ... up to totalSections-1 to get each section's DSL. Generating HTML without fetching ALL section DSLs will produce missing content (menus, table data, icons) and incorrect SVGs — this is the #1 cause of broken output.",
+    "CRITICAL — DO NOT SKIP SECTION DSL FETCH: the section LIST response is ONLY a directory (id/name/nodeCount/textPreview). It does NOT contain DSL nodes, rowTexts, or any rendering data. You CANNOT generate correct code from the list alone. You MUST call mcp__getDesignSections with sectionIndex=0, then 1, ... up to totalSections-1 to get each section's DSL. Generating code without fetching ALL section DSLs will produce missing content (menus, table data, icons) and incorrect SVGs — this is the #1 cause of broken output.",
   ];
 
 /**
@@ -299,7 +300,7 @@ export class GetDesignSectionsTool extends BaseTool {
         // 服务端下发的 nextAction 已自带 SLICES 段时直接保留，避免客户端整体覆盖把它抹掉；
         // 旧版服务端（无该段）则在此补一条，保证客户端版本兼容。
         const sliceHint = buildSliceHint(result);
-        const baseNextAction = applyToolPrefix(`STOP. This section LIST is only a directory — it has NO DSL nodes,  NO rowTexts. You CANNOT generate HTML from this list alone. Your NEXT ACTION: call mcp__getDesignSections with sectionIndex=0, then sectionIndex=1, ... up to sectionIndex=${n - 1} (total ${n} calls). Fetch ALL ${n} sections in batches of 3-5 before writing ANY HTML. Sections with nodeCount=3 and empty name are NOT empty — they contain real menu items and content (resolved from INSTANCE overrides during DSL transfer).${siblingWarning}${sliceHint} Skipping section DSL fetch is the #1 cause of missing menus, broken icons, and wrong data.`);
+        const baseNextAction = applyToolPrefix(`STOP. This section LIST is only a directory — it has NO DSL nodes,  NO rowTexts. You CANNOT generate code from this list alone. Your NEXT ACTION: call mcp__getDesignSections with sectionIndex=0, then sectionIndex=1, ... up to sectionIndex=${n - 1} (total ${n} calls). Fetch ALL ${n} sections in batches of 3-5 before writing ANY code. Sections with nodeCount=3 and empty name are NOT empty — they contain real menu items and content (resolved from INSTANCE overrides during DSL transfer).${siblingWarning}${sliceHint} Skipping section DSL fetch is the #1 cause of missing menus, broken icons, and wrong data.`);
         // 服务端已下发的 nextAction 可能含 SLICES/LAYOUT 等分段：若它已经覆盖切片提醒就沿用，
         // 否则用重建的（本函数随后还会追加 LAYOUT 段）。
         const serverNextAction = typeof result.nextAction === "string" ? result.nextAction : "";
@@ -368,9 +369,9 @@ export class GetDesignSectionsTool extends BaseTool {
           const missingStr = progress.missingIndices.length <= 15
             ? `[${progress.missingIndices.join(",")}]`
             : `[${progress.missingIndices.slice(0, 10).join(",")}... +${progress.missingIndices.length - 10} more]`;
-          result.fetchProgress = `Fetched ${progress.fetched}/${progress.total}. MISSING ${progress.remaining} sections: ${missingStr}. You MUST fetch ALL remaining sections before generating HTML. Do NOT stop early.`;
+          result.fetchProgress = `Fetched ${progress.fetched}/${progress.total}. MISSING ${progress.remaining} sections: ${missingStr}. You MUST fetch ALL remaining sections before generating code. Do NOT stop early.`;
         } else if (progress && progress.remaining === 0) {
-          result.fetchProgress = `ALL ${progress.total} sections fetched. You can now generate the complete HTML.`;
+          result.fetchProgress = `ALL ${progress.total} sections fetched. Generate code for the requested platform. Use native assets for Kotlin/Swift and applyDesign with the matching targetLang.`;
         }
       }
 

@@ -15,7 +15,8 @@ layer_ids; it does NOT restore designs.
   2. Pick the top-level restorable layers from the result (FRAME/COMPONENT/INSTANCE at
      depth 0/1). For each, build a URL: https://mastergo.com/file/{fileId}?layer_id={id}
      (URL-encode the id, e.g. 802:02364 → 802%3A02364).
-  3. Restore them SEQUENTIALLY — take one layer_id, run the full single-layer restoration
+  3. For native output, keep the requested platform and restore each layer separately. Pass target for native plans.
+     For HTML only, restore them SEQUENTIALLY — take one layer_id, run the full single-layer restoration
      (mcp__getDesignSections → fetch all sections → mcp__applyDesign), write its HTML to its
      OWN separate .html file (a complete standalone document with <!DOCTYPE html>/<head>/<body>),
      THEN move to the next. Do NOT batch-restore. Do NOT merge multiple layers into one HTML file —
@@ -93,10 +94,12 @@ export class GetPageLayersTool extends BaseTool {
       .string()
       .optional()
       .describe("Short link (like https://{domain}/goto/LhGgBAK)."),
+    target: z.enum(["html", "android-xml", "android-compose", "ios-swiftui", "ios-uikit", "flutter"]).optional()
+      .describe("Output platform for the entire plan. Defaults to html."),
     format: formatField(),
   }).passthrough();
 
-  async execute({ fileId, layerId, shortLink, sourceLayerId, format }: z.infer<typeof this.schema>) {
+  async execute({ fileId, layerId, shortLink, sourceLayerId, format, target = "html" }: z.infer<typeof this.schema>) {
     // catch 块可见：标记本次请求是否为 fileId-only（未带 layerId），用于识别
     // 旧 server（page-layers v2 之前）对 fileId-only 的 HTTP 400 / 10019 拒绝并追加降级引导。
     let fileIdOnlyRequest = false;
@@ -159,9 +162,17 @@ export class GetPageLayersTool extends BaseTool {
           name: String(l.name ?? ""),
           type: String(l.type ?? ""),
         }));
-        startPageRestore(finalFileId, effectiveLayerId, planned, result.pageName);
+        startPageRestore(finalFileId, effectiveLayerId, planned, result.pageName, target);
         const first = planned[0];
-        if (first) {
+        if (first && target !== "html") {
+          result.pageRestore = {
+            plan: `${planned.length} layers queued for ${target}`,
+            firstLayerId: first.layerId,
+            ...(target === "android-xml" ? {} : { firstFileName: suggestFileName(first.name, first.layerId, target) }),
+          };
+          result.nextAction = `Restore ${planned.length} layers sequentially. Start with fileId=${finalFileId}, layerId=${first.layerId}. ` +
+            (target === "flutter" ? "Use the Flutter workflow." : `Call getCodeGenerator with target ${target} for each layer.`);
+        } else if (first) {
           result.pageRestore = {
             plan: `${planned.length} layers queued for sequential restoration (ONE layer = ONE standalone .html file)`,
             firstLayerId: first.layerId,

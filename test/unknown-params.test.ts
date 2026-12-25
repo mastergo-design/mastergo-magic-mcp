@@ -160,7 +160,7 @@ test("unknown param is blocked with isError and named in the error text (regress
   assert.equal(result.isError, true, "unknown param must not be silently dropped");
   const error = parseErrorText(result.content[0].text);
   assert.match(error, /Unknown parameter\(s\): bogusParam/);
-  assert.match(error, /fileId, layerId, sourceLayerId, shortLink, format/);
+  assert.match(error, /fileId, layerId, sourceLayerId, shortLink, target, format/);
   assert.equal(integrationCalls.length, 0, "execute must not run when guard trips");
   await client.close();
 });
