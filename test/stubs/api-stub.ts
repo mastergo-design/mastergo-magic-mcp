@@ -19,6 +19,7 @@ export interface IntegrationFixtures {
   designSectionsError?: any;
   /** applyDesign 的返回（必须含 patchedCode） */
   applyDesign?: any;
+  applyDesignSequence?: any[];
   /** getExportList 的返回（切图元数据，GET /mcp/export-list） */
   exportList?: any;
   /** listExportAssets 的返回（GET /mcp/export-asset 清单）；可给多次调用设置序列 */
@@ -55,8 +56,9 @@ export const httpUtilInstance = {
     layerId: string,
     sectionIndex?: number,
     fromPageParam?: boolean,
+    refresh?: boolean,
   ) {
-    integrationCalls.push({ method: "getDesignSections", fileId, layerId, sectionIndex, fromPageParam });
+    integrationCalls.push({ method: "getDesignSections", fileId, layerId, sectionIndex, fromPageParam, refresh });
     if (integrationFixtures.designSectionsError) throw integrationFixtures.designSectionsError;
     return sectionIndex === undefined
       ? integrationFixtures.designSectionsList
@@ -71,7 +73,7 @@ export const httpUtilInstance = {
     targetLang?: string,
   ) {
     integrationCalls.push({ method: "applyDesign", fileId, layerId, sourceLayerId, targetLang, codeLen: code.length });
-    return integrationFixtures.applyDesign;
+    return integrationFixtures.applyDesignSequence?.shift() ?? integrationFixtures.applyDesign;
   },
 
   async getExportList(fileId: string, layerId: string) {

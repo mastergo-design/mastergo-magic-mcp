@@ -238,6 +238,7 @@ export class DownloadExportAssetsTool extends BaseTool {
             filePath,
           });
         } catch (err: any) {
+          if (err?.mgAuthHint) throw err;
           skipped.push({
             exportId: item.exportId,
             reason: err?.response?.status === 404

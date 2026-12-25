@@ -20,7 +20,7 @@ function loadEsbuild() {
     return createRequire(pathToFileURL(pkgRoot + "/package.json"))("esbuild");
   } catch {
     // 本地沙箱兜底：借用 master-web 的 esbuild（路径不存在时明确报错）。
-    const fallbackRoot = process.env.MG_ESBUILD_ROOT || "/Users/liyanfeng/code/mg/master-web/node_modules/";
+    const fallbackRoot = process.env.MG_ESBUILD_ROOT || "/path/to/master-web/node_modules/";
     return createRequire(pathToFileURL(fallbackRoot))("esbuild");
   }
 }
@@ -36,6 +36,11 @@ const stubPlugin = {
       if (!args.importer.includes(path.join("src", "tools"))) return null;
       return { path: stub("api-stub.ts") };
     });
+    // 鉴权闸门顶替：该测试验证未知参数守卫，不沙箱 HOME——真实机器的登录状态
+    // 会让「known params reach execute」这类放行用例随机被闸门拦截。始终放行。
+    build.onResolve({ filter: /^\.\.\/auth\/auth-gate$/ }, () => ({
+      path: stub("auth-gate-stub.ts"),
+    }));
   },
 };
 

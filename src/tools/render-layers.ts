@@ -197,6 +197,7 @@ export class RenderLayersTool extends BaseTool {
             filePath,
           });
         } catch (err: any) {
+          if (err?.mgAuthHint) throw err;
           skipped.push({
             layerId: item.layerId,
             reason:

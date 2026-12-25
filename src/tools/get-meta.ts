@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BaseTool } from "./base-tool";
 import { httpUtilInstance } from "../utils/api";
-import { formatField, formatOutput } from "../utils/format";
+import { formatField, formatOutput, formatToolError } from "../utils/format";
 import { toolName, applyToolPrefix } from "../utils/tool-prefix";
 import rules from "../markdown/meta.md";
 
@@ -54,14 +54,13 @@ export class GetMetaTool extends BaseTool {
           },
         ],
       };
-    } catch (error: any) {
-      const errorMessage = error.response?.data ?? error?.message;
+    } catch (error) {
       return {
         isError: true,
         content: [
           {
             type: "text" as const,
-            text: JSON.stringify(errorMessage),
+            text: formatToolError(error, this.name),
           },
         ],
       };

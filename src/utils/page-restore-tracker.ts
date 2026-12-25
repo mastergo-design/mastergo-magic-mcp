@@ -1,5 +1,6 @@
+import { sessionValue } from "../auth/tool-session";
 /**
- * 整页多图层还原的客户端编排状态机（进程级，stdio 长驻）。
+ * 整页多图层还原的客户端编排状态机（会话级，stdio 长驻）。
  *
  * 背景：多图层还原工作流（getPageLayers 枚举 → 逐层 getDesignSections → applyDesign
  * → 下一层）此前完全靠 SERVER_INSTRUCTIONS 的一次性指令 + 用户手动组织，LLM 常见
@@ -48,7 +49,7 @@ const PLAN_TTL_MS = parseInt(process.env.PAGE_RESTORE_PLAN_TTL_MS || "3600000", 
 /** 硬上限：同时跟踪的页计划数（超容 LRU 淘汰最旧）。 */
 const PLAN_MAX_ENTRIES = parseInt(process.env.PAGE_RESTORE_PLAN_MAX_ENTRIES || "64", 10);
 
-const plans = new Map<string, PageRestorePlan>();
+const plans = sessionValue(() => new Map<string, PageRestorePlan>());
 
 function planKey(fileId: string, pageLayerId: string): string {
   return `${fileId}:${pageLayerId}`;
@@ -57,12 +58,12 @@ function planKey(fileId: string, pageLayerId: string): string {
 /** LRU 写入：已有 key 先 delete 再 set；超容量淘汰最旧。 */
 function touchPlan(key: string, plan: PageRestorePlan): void {
   plan.updatedAt = Date.now();
-  plans.delete(key);
-  plans.set(key, plan);
-  while (plans.size > PLAN_MAX_ENTRIES) {
-    const oldest = plans.keys().next().value;
+  plans().delete(key);
+  plans().set(key, plan);
+  while (plans().size > PLAN_MAX_ENTRIES) {
+    const oldest = plans().keys().next().value;
     if (oldest === undefined) break;
-    plans.delete(oldest);
+    plans().delete(oldest);
   }
 }
 
@@ -75,7 +76,7 @@ export function startPageRestore(
 ): void {
   if (layers.length === 0) return;
   const key = planKey(fileId, pageLayerId);
-  const prev = plans.get(key);
+  const prev = plans().get(key);
   // 断点续跑：重新枚举后同 layerId 的已完成态保留，其余重置 pending。
   const prevDone = new Set<string>();
   if (prev) {
@@ -101,7 +102,7 @@ export function startPageRestore(
  * 一个图层 id 理论上只属于一个页计划；遍历取第一个命中（Map 规模 ≤64，代价可忽略）。
  */
 function findPlanByLayerId(fileId: string, layerId: string): PageRestorePlan | undefined {
-  for (const plan of plans.values()) {
+  for (const plan of plans().values()) {
     if (plan.fileId !== fileId) continue;
     if (plan.layers.some((l) => l.layerId === layerId)) return plan;
   }
@@ -218,7 +219,7 @@ export function buildNextLayerInstruction(
   const next = nextLayer(plan);
   if (!next) {
     // 全部处理完（done+failed 覆盖全部）：清理计划并返回汇总。
-    plans.delete(key);
+    plans().delete(key);
     return {
       instruction:
         `PAGE RESTORE COMPLETE: ${done}/${plan.layers.length} layers restored to separate files` +
@@ -243,13 +244,13 @@ export function buildNextLayerInstruction(
 
 /** 测试/内部用：清空全部计划（不导出 plans 本体，保持封装）。 */
 export function resetForTest(): void {
-  plans.clear();
+  plans().clear();
 }
 
 // TTL 兜底定时清理：周期扫描过期计划（不阻塞进程退出）。
 setInterval(() => {
   const now = Date.now();
-  for (const [key, plan] of plans) {
-    if (now - plan.updatedAt > PLAN_TTL_MS) plans.delete(key);
+  for (const [key, plan] of plans()) {
+    if (now - plan.updatedAt > PLAN_TTL_MS) plans().delete(key);
   }
 }, Math.min(PLAN_TTL_MS, 60000)).unref();

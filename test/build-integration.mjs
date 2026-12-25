@@ -20,7 +20,7 @@ function loadEsbuild() {
     return createRequire(pathToFileURL(pkgRoot + "/package.json"))("esbuild");
   } catch {
     // 本地沙箱兜底：借用 master-web 的 esbuild（路径不存在时明确报错）。
-    const fallbackRoot = process.env.MG_ESBUILD_ROOT || "/Users/liyanfeng/code/mg/master-web/node_modules/";
+    const fallbackRoot = process.env.MG_ESBUILD_ROOT || "/path/to/master-web/node_modules/";
     return createRequire(pathToFileURL(fallbackRoot))("esbuild");
   }
 }
