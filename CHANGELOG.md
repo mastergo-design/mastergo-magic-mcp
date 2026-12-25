@@ -2,6 +2,16 @@
 
 > 本文件由 GitHub Releases 自动生成，请勿手动编辑；发版后由 CI（.github/workflows/publish.yml）自动更新。
 
+## v0.3.0 (2026-12-25)
+
+## What's Changed
+* feat(auth): 支持本地 MCP OAuth 登录、自动续期与多客户端会话隔离 by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/153
+* feat(codegen): getCodeGenerator for Android/iOS code restoration (android-xml deterministic + Compose/SwiftUI/UIKit specs) by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/154
+
+
+**Full Changelog**: https://github.com/mastergo-design/mastergo-magic-mcp/compare/v0.2.26...v0.3.0
+
+
 ## v0.2.26 (2026-12-01)
 
 ## What's Changed
