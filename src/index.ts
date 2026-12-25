@@ -29,8 +29,14 @@ import packageJson from "../package.json";
 const SERVER_INSTRUCTIONS = `
 ## MasterGo Design DSL - Section-by-Section Workflow
 
+### Choose the output platform first
+Preserve the requested platform across every layer. For a page enumerate layers first, then process each separately.
+- Use mcp__getCodeGenerator for android-xml, android-compose, ios-swiftui or ios-uikit. Pass the same target to mcp__getPageLayers when enumerating a page. Android XML is generated directly. For Compose and iOS read the returned workflow and asset manifest.
+- Compose, SwiftUI, UIKit and Flutter: fetch all sections per layer, generate native source, then call mcp__applyDesign with targetLang kotlin (.kt), swift (.swift) or dart (.dart). Use native assets for Kotlin/Swift icons, never raw SVG placeholders in native views. Flutter may use SVG string placeholders.
+- Only HTML targets use the standalone HTML files and browser instructions below. Ignore HTML filenames, CSS and inline SVG requirements for native targets, including in older tool responses. Keep the layout, text and completeness checks.
+
 ### Step -1: Multi-layer restoration — AUTOMATED plan; restore ONE layer at a time, EACH as its own file
-Use this workflow when the user wants to restore a WHOLE PAGE or a CONTAINER with multiple child layers (e.g. URL has \`page_id\`, or a top-level frame whose children should each be restored separately). Do NOT restore all layers in one shot — restore them sequentially, and **each layer MUST become its own standalone HTML file**.
+Use this workflow when the user wants to restore a WHOLE PAGE or a CONTAINER with multiple child layers (e.g. URL has \`page_id\`, or a top-level frame whose children should each be restored separately). Do NOT restore all layers in one shot — restore them sequentially, and **for HTML output each layer MUST become its own standalone HTML file**.
 
 **The plan is tracked for you — follow the \`pageRestore\` fields, do not improvise:**
 1. **Enumerate**: Call \`mcp__getPageLayers\` with the page_id / parent layerId. The response creates a page restore plan automatically: it carries \`pageRestore.firstLayerId\` / \`pageRestore.firstFileName\` and a \`nextAction\` naming the FIRST layer to restore (with the exact fileId+layerId — no URL assembly needed).
@@ -39,7 +45,7 @@ Use this workflow when the user wants to restore a WHOLE PAGE or a CONTAINER wit
 4. **Oversized layer**: if a layer errors with 10017/20MB, the response marks it \`LAYER_FAILED_SKIPPED\` — do NOT retry it; continue with the next pending layer.
 5. If you ever lose track of the plan, re-call \`mcp__getPageLayers\` — already-completed layers keep their status and the plan resumes from the first unfinished layer.
 
-**CRITICAL — ONE LAYER = ONE STANDALONE HTML FILE. This is non-negotiable:**
+**HTML ONLY — ONE LAYER = ONE STANDALONE HTML FILE. This is non-negotiable:**
 - Each layer's output is a COMPLETE, standalone HTML document with its own \`<!DOCTYPE html>\`, \`<head>\`, and \`<body>\` — NOT an HTML fragment, NOT a \`<div>\` chunk to be concatenated.
 - Do NOT combine multiple layers into one HTML file. Do NOT stack multiple layers' \`<body>\` content into a single page. Do NOT fetch all layers' DSLs in parallel and merge them.
 - Write each layer to a DISTINCT file (use the suggested \`nextFileName\` / \`firstFileName\` when provided). If the user specified an output directory, reuse it for every file.
@@ -107,7 +113,7 @@ After ALL N sections have been fetched:
 - CRITICAL — Position each section ABSOLUTELY: every section entry has a page-absolute bbox (x, y, width, height) from Step 0. Wrap each section in a container with \`position:absolute; left:{x}px; top:{y}px; width:{width}px\` inside the root container. Do NOT reconstruct the page by stacking sections in a flex column with guessed \`margin-top\` / \`gap\` values. Many designs are spatially OVERLAID (status bar, title bar, form card, decorative curves, floating text, background layers) and only reconstruct correctly with absolute positioning.
 - CRITICAL — Overflow clipping: some design elements (brand logos, decorative shapes) are LARGER than their visible area — the design deliberately clips them via \`overflow: hidden\` on the parent. When a node's \`layoutStyle.width/height\` is smaller than its SVG content, you MUST preserve this clipping: set the parent container to the node's \`layoutStyle\` dimensions AND add \`overflow: hidden\`, then let the SVG render at its natural size inside. Do NOT shrink the SVG to fit the container (that distorts the logo) and do NOT enlarge the container (that breaks the layout).
 
-### Step 4: SVG Placeholder Workflow (FINAL step — MANDATORY)
+### Step 4: HTML/Vue/Flutter SVG Placeholder Workflow (FINAL step — MANDATORY)
 Every icon in the design is a PATH node with a \`svgShortKey\`. The SVG markup is NOT in the DSL — you cannot copy it even if you wanted to. You MUST use placeholders.
 
 **During code generation** — wherever an icon/SVG should appear, place a placeholder \`@@SVG:{svgShortKey}@@\`:
@@ -163,7 +169,7 @@ Each child's \`left\` and \`top\` come from that child's own \`layoutStyle.relat
     - **NEVER concatenate these into the shadow/filter CSS string** — \`mix-blend-mode\` is a separate CSS property, not a shadow/filter parameter. All three are absent by default (PassThrough / Normal are omitted) — absence means no blending; do NOT emit \`mix-blend-mode: normal\`.
 12. **Masks** — \`mask\` on a node marks it as a MASK layer: \`'alpha'\` = alpha mask, \`'outline'\` = outline mask (no other values exist). \`maskVisible: true\` means the mask layer itself is ALSO rendered as visible content (same as Figma's "show mask") — render its geometry as a normal element, then apply the mask effect to it and its following siblings. Absence means NOT set (the DSL omits default values): a missing \`mask\` = normal element; a missing \`maskVisible\` = a clip-only mask. Outline masks behave like clipping on the web — but do NOT convert \`mask:'outline'\` into \`overflow:hidden\` yourself: keep the mask node structure and let the masking relationship determine clipping.
 13. **Fallback** — Nodes with NEITHER \`flexContainerInfo\` NOR being inside a flex container: use \`position: absolute; left: {relativeX}px; top: {relativeY}px;\`.
-- Generate a single complete HTML file containing ALL sections in order, nested inside the root container.
+- For HTML output generate a single complete HTML file containing ALL sections in order, nested inside the root container.
 - token fields must be generated as CSS variables with comments indicating the token name.
 - If componentDocumentLinks exists, call mcp__getComponentLink to fetch documentation.
 - When splitContainers is present, sections that were split from the same container must share that container's width and be wrapped together. **Apply the container's \`background\` to the parent wrapper**: splitContainer entries now include \`background\` (resolved CSS color) and \`fill\` (paint reference).

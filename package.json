@@ -50,8 +50,10 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.6.1",
     "axios": "1.18.1",
+    "heic-decode": "2.1.0",
     "https-proxy-agent": "^9.0.0",
     "js-yaml": "^4.2.0",
+    "sharp": "0.34.5",
     "zod": "^3.22.4"
   },
   "devDependencies": {

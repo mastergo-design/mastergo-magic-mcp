@@ -6,7 +6,7 @@ alwaysApply: true
 
 # MasterGo iOS UIKit Component Specification v2.0
 
-本工具只写入工作流、可用的组件规范和空资源清单，不下载图片或图标。生成代码前先导出资源，逐项核对文件后更新清单。无法导出的图标需明确报告，避免引用不存在的文件。
+先读取工具返回的资源清单，用 nodeIds 定位设计图层，核对状态为 downloaded 的本地资源和 resourceName。仅补充导出缺失的图片或图标，无法获取时明确报告。不要将网页的内联 SVG 占位符写入原生视图。
 
 ## Core Contents
 

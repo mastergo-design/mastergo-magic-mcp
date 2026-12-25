@@ -231,3 +231,26 @@ test("缺失分区过多时拒绝无界重试", async () => {
   assert.equal(response.isError, true);
   assert.deepEqual(integrationCalls.map(c => c.method), ["applyDesign"]);
 });
+
+test("原生多页面首层、后续层及回填文件均保留正确平台，拒绝覆盖手改源码", async () => {
+  for (const [target, targetLang, ext] of [
+    ["ios-swiftui", "swift", "swift"], ["ios-uikit", "swift", "swift"],
+    ["android-compose", "kotlin", "kt"], ["flutter", "dart", "dart"],
+  ] as const) {
+    resetForTest();
+    resetIntegrationFixtures();
+    setupHappyPathFixtures();
+    const plan = parse(await new GetPageLayersTool().execute({ fileId: "123", layerId: "M", target }));
+    assert.ok(plan.pageRestore.firstFileName.endsWith("." + ext));
+    assert.doesNotMatch(plan.nextAction, /html/i);
+    const tool = new ApplyDesignTool();
+    const params = { fileId: "123", layerId: "802:1", code: "text", outDir: outDir(target), targetLang };
+    const out = parse(await tool.execute(params));
+    assert.ok(out.fileName.endsWith("." + ext));
+    assert.ok(out.pageRestore.nextFileName.endsWith("." + ext));
+    assert.doesNotMatch(out.nextAction, /html/i);
+    fs.writeFileSync(out.filePath, "manual");
+    assert.equal((await tool.execute(params)).isError, true);
+    assert.equal(fs.readFileSync(out.filePath, "utf8"), "manual");
+  }
+});

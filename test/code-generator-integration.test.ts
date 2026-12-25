@@ -60,7 +60,8 @@ test("TC-C01 android-xml 全链路落盘：layout + drawable(shape/vector) + man
     target: "android-xml",
   });
   const out = parse(resp);
-  assert.equal(out.files.layoutXml, path.join(root, "src", "main", "res", "layout", "mg_802_1.xml"));
+  assert.equal(path.dirname(out.files.layoutXml), path.join(root, "src/main/res/layout"));
+  assert.match(path.basename(out.files.layoutXml), /^mg_802_1_[a-f0-9]{16}\.xml$/);
   assert.ok(fs.existsSync(out.files.layoutXml));
   assert.ok(fs.readFileSync(out.files.layoutXml, "utf8").includes("android:text"));
   const xml = fs.readFileSync(out.files.layoutXml, "utf8");
@@ -95,7 +96,7 @@ test("TC-C03 rootPath 相对路径被拒", async () => {
   assert.equal(out.error, "Invalid rootPath");
 });
 
-test("TC-C04 LLM 路（compose）投递规范 + 组件 spec，不调 renderCode", async () => {
+test("TC-C04 LLM 路（compose）投递规范 + 组件 spec，资源不可用时保留规范", async () => {
   resetIntegrationFixtures();
   integrationFixtures.componentStyleJson = [{ id: "802:1", name: "HeroCard", type: "FRAME", children: [] }];
   const root = tmpProject();
@@ -115,7 +116,7 @@ test("TC-C04 LLM 路（compose）投递规范 + 组件 spec，不调 renderCode"
   assert.equal(JSON.parse(fs.readFileSync(out.files.assetManifest, "utf8")).assetsDownloaded, false);
   assert.match(out.rules.join(" "), /No images or icons were downloaded/);
   assert.doesNotMatch(fs.readFileSync(out.files.workflow, "utf8"), /already.downloaded|already on disk|already does this/);
-  assert.equal(integrationCalls.some((c) => c.method === "renderCode"), false);
+  assert.equal(integrationCalls.some((c) => c.method === "renderCode"), true);
   assert.equal(integrationCalls.some((c) => c.method === "getComponentStyleJson"), true);
 });
 
@@ -165,7 +166,7 @@ test("TC-C07 android-xml 空 XML 响应 → 明确错误不写假文件", async 
   const out = parse(resp);
   assert.ok(out.error.includes("No Android XML"));
   assert.deepEqual(out.warnings, ["w1"]);
-  assert.equal(fs.existsSync(path.join(root, "src", "main", "res", "layout", "mg_802_1.xml")), false);
+  assert.deepEqual(fs.readdirSync(path.join(root, "src/main/res/layout")), []);
 });
 
 test("TC-C08 android-xml 自定义 featureName 生成合法的 Android 布局名", async () => {
@@ -177,7 +178,7 @@ test("TC-C08 android-xml 自定义 featureName 生成合法的 Android 布局名
   });
   const out = parse(resp);
   // 即使工程尚未创建资源目录，仍应写到默认资源集。
-  assert.equal(out.files.layoutXml, path.join(root, "src", "main", "res", "layout", "mg_my_feature.xml"));
+  assert.match(path.basename(out.files.layoutXml), /^mg_my_feature_[a-f0-9]{16}\.xml$/);
   assert.ok(fs.existsSync(out.files.layoutXml));
 });
 
@@ -320,4 +321,98 @@ test("HTTP 200 的错误页、截断图片和格式错配均降级，不覆盖�
   const xml = fs.readFileSync(out.files.layoutXml, "utf8");
   assert.match(xml, /android:src="@android:color\/transparent"/);
   assert.match(xml, /android:src="@drawable\/valid"/);
+});
+
+test("转码按清单生成真实 PNG，单张异常不影响同页其他引用", async (t) => {
+  resetIntegrationFixtures();
+  const rootPath = tmpProject();
+  t.after(() => fs.rmSync(rootPath, { recursive: true, force: true }));
+  const sharp = require("node:module").createRequire(__filename)("sharp");
+  const data: Record<string, Buffer> = {
+    "hero.avif": await sharp(png).avif().toBuffer(),
+    "icon.svg": Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="14"><circle cx="6" cy="7" r="5"/></svg>'),
+    "other.bin": await sharp(png).jpeg().toBuffer(),
+    "bad.heic": Buffer.from("invalid"),
+  };
+  const names = Object.keys(data);
+  const resources = {
+    img: Object.fromEntries(names.map(n => [n, "https://example.com/" + n])),
+    imageConversions: Object.fromEntries(names.map(n => [n, path.parse(n).name + ".png"])),
+  };
+  const xml = `<FrameLayout ${NS} ${SIZE}>` + names.map(n =>
+    `<ImageView ${SIZE} android:src="@drawable/${path.parse(n).name}"/>`).join("") + "</FrameLayout>";
+  integrationFixtures.renderCode = { xml, resources };
+  t.mock.method(axios, "get", async (url: string) => ({ data: data[path.basename(url)] }));
+  const params = { rootPath, fileId: "1", layerId: "2", target: "android-xml" as const };
+  const tool = new GetCodeGeneratorTool();
+  const out = parse(await tool.execute(params));
+  assert.equal(out.assetSummary.downloaded, 3);
+  assert.deepEqual(out.failedAssets.map((f: any) => f.name), ["bad.png"]);
+  assert.deepEqual(fs.readdirSync(out.files.drawableDir).sort(), ["hero.png", "icon.png", "other.png"]);
+  for (const name of ["hero", "icon", "other"]) {
+    assert.equal((await sharp(path.join(out.files.drawableDir, name + ".png")).metadata()).format, "png");
+  }
+  const layout = fs.readFileSync(out.files.layoutXml, "utf8");
+  assert.match(layout, /@drawable\/hero/);
+  assert.doesNotMatch(layout, /@drawable\/bad/);
+  assert.match(layout, /@android:color\/transparent/);
+  resources.imageConversions["hero.avif"] = "../hero.png";
+  assert.equal((await tool.execute(params)).isError, true);
+});
+
+test("同层跨文件、同文件中文功能名和跨端清单隔离，重复出码保护手改布局", async (t) => {
+  resetIntegrationFixtures();
+  const rootPath = tmpProject();
+  t.after(() => fs.rmSync(rootPath, { recursive: true, force: true }));
+  integrationFixtures.renderCode = RENDER_FIXTURE;
+  const params = { rootPath, fileId: "1", layerId: "1:1", featureName: "首页", target: "android-xml" as const };
+  const tool = new GetCodeGeneratorTool();
+  const a = parse(await tool.execute(params)).files;
+  const b = parse(await tool.execute({ ...params, fileId: "2" })).files;
+  const c = parse(await tool.execute({ ...params, featureName: "详情" })).files;
+  assert.equal(new Set([a.layoutXml, b.layoutXml, c.layoutXml]).size, 3);
+  assert.equal(new Set([a.assetManifest, b.assetManifest, c.assetManifest]).size, 3);
+  assert.equal(parse(await tool.execute(params)).files.layoutXml, a.layoutXml);
+  fs.writeFileSync(a.layoutXml, "manual");
+  assert.equal((await tool.execute(params)).isError, true);
+  assert.equal(fs.readFileSync(a.layoutXml, "utf8"), "manual");
+});
+
+test("Compose 与 iOS 交付原生资源，保留图层绑定、旧目录及独立清单", async (t) => {
+  resetIntegrationFixtures();
+  const rootPath = tmpProject();
+  t.after(() => fs.rmSync(rootPath, { recursive: true, force: true }));
+  const catalog = path.join(rootPath, "Assets.xcassets");
+  fs.mkdirSync(catalog);
+  const index = '{"info":{"author":"xcode","version":1}}';
+  fs.writeFileSync(path.join(catalog, "Contents.json"), index);
+  integrationFixtures.renderCode = {
+    ...RENDER_FIXTURE, resources: {
+      ...RENDER_FIXTURE.resources, img: { "banner.png": "https://example.com/banner.png" },
+      assetNodes: { "icon_arrow.svg": ["1:2", "1:3"], "banner.png": ["1:4"] },
+    },
+  };
+  t.mock.method(axios, "get", async () => ({ data: png }));
+  const manifests = new Set<string>();
+  for (const target of ["android-compose", "ios-uikit", "ios-swiftui"] as const) {
+    const out = parse(await new GetCodeGeneratorTool().execute({ rootPath, fileId: "1", layerId: "1:1", target }));
+    const manifest = JSON.parse(fs.readFileSync(out.files.assetManifest, "utf8"));
+    manifests.add(out.files.assetManifest);
+    assert.equal(manifest.summary.downloaded, 2, JSON.stringify(manifest.failedAssets));
+    const icon = manifest.assets.find((a: any) => a.kind === "vector");
+    assert.deepEqual(icon.nodeIds, ["1:2", "1:3"]);
+    assert.equal(icon.resourceName, "icon_arrow");
+    if (target === "android-compose") {
+      assert.match(fs.readFileSync(icon.localPath, "utf8"), /^<vector/);
+    } else {
+      for (const item of manifest.assets) {
+        const meta = JSON.parse(fs.readFileSync(path.join(path.dirname(item.localPath), "Contents.json"), "utf8"));
+        assert.equal(meta.images[0].filename, path.basename(item.localPath));
+        assert.equal(fs.readFileSync(item.localPath).toString("hex", 0, 8), "89504e470d0a1a0a");
+      }
+    }
+  }
+  assert.equal(fs.readFileSync(path.join(catalog, "Contents.json"), "utf8"), index);
+  assert.equal(manifests.size, 3);
+  assert.deepEqual(fs.readdirSync(path.join(rootPath, "src/main/res/layout")), []);
 });

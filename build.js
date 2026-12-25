@@ -58,8 +58,10 @@ async function build() {
       minify: !isWatch,
       sourcemap: isWatch,
       format: "cjs",
-      // Exclude only node built-in modules to ensure all third-party dependencies are bundled
+      // sharp 与 heic-decode 使用运行时的原生库和 WASM，按需加载，不能打入单文件。
       external: [
+        "sharp",
+        "heic-decode",
         "path",
         "fs",
         "child_process",

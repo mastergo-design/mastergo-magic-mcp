@@ -6,6 +6,7 @@ import { clearSectionWorkflow } from "./get-dsl";
 import { completeLayer, buildNextLayerInstruction } from "../utils/page-restore-tracker";
 import { writeFile, mkdir } from "fs/promises";
 import { existsSync } from "fs";
+import { scopeKey, writeGenerated } from "../utils/native-assets";
 import path from "path";
 import { toolName } from "../utils/tool-prefix";
 
@@ -99,7 +100,7 @@ export class ApplyDesignTool extends BaseTool {
       .string()
       .optional()
       .describe(
-        "Output file name (default: 'index.html'). Include extension. Example: 'snmp-agent.html'."
+        "Output file name. Use .kt for Kotlin, .swift for Swift and .dart for Dart. HTML defaults to index.html. Example: 'snmp-agent.html'."
       ),
     targetLang: z
       .enum(["html", "dart", "kotlin", "swift"])
@@ -183,7 +184,10 @@ export class ApplyDesignTool extends BaseTool {
       //   1) outputFileName 剥目录分量（basename）防文件名穿越；
       //   2) outDir 解析后必须落在「允许根」内（默认 cwd，可用可信配置 MG_OUTPUT_ROOT 覆盖），
       //      防止把 LLM 可控内容写到 ~/.ssh、shell 配置等任意绝对路径（任意文件覆盖）。
-      const fileName = path.basename(outputFileName?.trim() || "index.html");
+      const ext = targetLang && targetLang !== "html" ? { kotlin: "kt", swift: "swift", dart: "dart" }[targetLang] : null;
+      const defaultName = ext ? `Layer_${scopeKey(finalFileId, effectiveLayerId)}.${ext}` : "index.html";
+      const fileName = path.basename(outputFileName?.trim() || defaultName);
+      if (ext && path.extname(fileName) !== "." + ext) throw new Error(`Expected a .${ext} file for ${targetLang}`);
       const allowedRoot = path.resolve(process.env.MG_OUTPUT_ROOT || process.cwd());
       const requestedDir = path.isAbsolute(outDir)
         ? path.resolve(outDir)
@@ -200,7 +204,8 @@ export class ApplyDesignTool extends BaseTool {
         await mkdir(targetDir, { recursive: true });
       }
       const filePath = path.join(targetDir, fileName);
-      await writeFile(filePath, finalizedCode, "utf8");
+      if (ext) writeGenerated(filePath, finalizedCode);
+      else await writeFile(filePath, finalizedCode, "utf8");
 
       // 工作流完成：清理该设计的 section 跟踪数据，释放内存（stdio 长驻进程防泄漏）。
       clearSectionWorkflow(finalFileId, effectiveLayerId);
