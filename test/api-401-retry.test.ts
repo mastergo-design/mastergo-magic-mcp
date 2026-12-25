@@ -423,3 +423,55 @@ test("auto：续期被拒后，当前请求和后续请求都不切换到 PAT", 
     server.close();
   }
 });
+
+// ---- 竞态回归：resolveCredential 与 isCredentialExpired 两次读盘之间被其他进程续期落盘 ----
+// （CI 双进程竞速实测：stdio-auth「双进程同时用过期凭证请求」偶发 unauthorized）
+// 窗口：B 读到旧 AT（sent===cred.token）→ 磁盘被换成新 AT → isCredentialExpired=false
+// → 旧实现直接 fail(loginHint) 误报；新实现复用同一次轮换的新令牌重试成功。
+test("读盘竞态：两次读盘之间他进程已完成续期，复用新令牌重试而非误报 unauthorized", async () => {
+  const requests: RecordedRequest[] = [];
+  const { port, close } = await startScriptedServer([{ status: 401 }, { status: 200, body: '{}' }], requests);
+  try {
+    const url = `http://127.0.0.1:${port}`;
+    process.env.API_BASE_URL = url;
+    process.argv = ["node", "mastergo-magic-mcp", `--url=${url}`];
+    const now = Math.floor(Date.now() / 1000);
+    // 初始：过期旧票（B 发请求时携带，与请求头一致）
+    saveCredential(url, makeCred({ baseUrl: url, expiresAt: now - 60 }));
+
+    // 模拟「他进程续期落盘」夹在两次读盘之间：
+    // resolveCredential 返回旧票 →（此刻磁盘换新）→ isCredentialExpired 读到新票（未过期）→ false
+    let reloaded = false;
+    const handler = create401RetryHandler({
+      wasRefreshed: (base, prev, next) => prev === "mgd-at-stale-value" && next === "{{SECRET_nqyhcy4l}}",
+      // 真实读盘：第一次读到旧票（sent 匹配），isCredentialExpired 触发换盘后第二次读到新票
+      resolveCredential: () => {
+        const cred = loadCredential(url);
+        return cred ? { token: cred.accessToken, source: "oauth_device", sessionId: cred.sessionId } : null;
+      },
+      forceRefresh: () => { throw new Error("不应走续期：磁盘已换新"); },
+      getBaseUrl: () => url,
+      isCredentialExpired: () => {
+        // 第二次读盘时模拟他进程已完成续期落盘
+        reloaded = true;
+        saveCredential(url, makeCred({ baseUrl: url, accessToken: "{{SECRET_nqyhcy4l}}", refreshToken: "mgd-rt", expiresAt: now + 3600 }));
+        return false;
+      },
+    });
+
+    const send = async () => {
+      try {
+        return await axios.request({ url: "/mcp/dsl", baseURL: url, headers: { "X-MG-UserAccessToken": "mgd-at-stale-value" } });
+      } catch (e) {
+        return await handler(e);
+      }
+    };
+    const r = await send();
+    assert.ok(reloaded, "isCredentialExpired 应被调用（模拟二次读盘）");
+    assert.equal(r.status, 200, "复用他进程续期的新令牌重试成功（旧实现此处返回 unauthorized+authHint）");
+    assert.equal(requests.length, 2, "业务请求 2 次（401 + 换新票重试）");
+    assert.equal(requests[1].auth, "{{SECRET_nqyhcy4l}}", "重试携带新令牌");
+  } finally {
+    close();
+  }
+});

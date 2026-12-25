@@ -58,14 +58,26 @@ export function create401RetryHandler(deps: RetryDeps) {
     if (config._retry401) return fail(loginHint);
 
     // 主动续期可能先于旧请求的 401 完成。确认是同一次轮换后直接复用新令牌。
-    let fresh: string | null;
+    // 竞态修正：resolveCredential 与 isCredentialExpired 是两次独立读盘，之间可能
+    // 被其他进程的续期落盘插入——sent === 旧 token 且磁盘已换新（未过期）时，
+    // 旧 else 分支会误判「未过期却 401」直接 fail(loginHint)，把刚续好的请求
+    // 误报为 unauthorized（CI 双进程竞速实测复现）。此处改为：磁盘令牌已换新
+    // 且确认是同一次登录的轮换时，复用新令牌重试，与 sent !== cred.token 分支对齐。
+    let fresh: string | null = null;
     if (sent !== cred.token) {
       if (!deps.wasRefreshed(baseUrl, sent, cred.token, cred.sessionId)) {
         return fail("授权已变化，请重新调用工具。");
       }
       fresh = cred.token;
-    } else {
-      if (!deps.isCredentialExpired(baseUrl)) return fail(loginHint);
+    } else if (!deps.isCredentialExpired(baseUrl)) {
+      const latest = deps.resolveCredential(baseUrl);
+      if (latest && latest.token !== sent && deps.wasRefreshed(baseUrl, sent, latest.token, latest.sessionId)) {
+        fresh = latest.token;
+      } else {
+        return fail(loginHint);
+      }
+    }
+    if (fresh === null) {
       const key = currentSessionKey() ?? sent;
       let refreshPromise = refreshes.get(key);
       if (!refreshPromise) {
