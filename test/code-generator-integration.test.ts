@@ -29,6 +29,7 @@ function tmpProject(): string {
 
 const NS = 'xmlns:android="http://schemas.android.com/apk/res/android"';
 const SIZE = 'android:layout_width="24dp" android:layout_height="24dp"';
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const RENDER_FIXTURE = {
   xml: `<FrameLayout ${NS} ${SIZE} android:background="@drawable/shape_ab12">
     <TextView ${SIZE} android:text="Hi"/>
@@ -250,8 +251,10 @@ test("Android SDK 链接布局、编译 R.java", { skip: !aapt2 || !androidJar }
         resources: { ...RENDER_FIXTURE.resources, img: { "banner.png": "https://example.com/banner.png" } },
       }];
   assert.ok(responses.length);
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-  t.mock.method(axios, "get", async () => ({ data: png }));
+  const errorUrl = "https://example.com/error-page";
+  t.mock.method(axios, "get", async (url: string) => ({
+    data: url === errorUrl ? Buffer.from("<html>Not found</html>") : png,
+  }));
   for (const [index, response] of responses.entries()) {
     resetIntegrationFixtures();
     integrationFixtures.renderCode = response;
@@ -263,9 +266,58 @@ test("Android SDK 链接布局、编译 R.java", { skip: !aapt2 || !androidJar }
     assert.ok(fs.existsSync(out.files.layoutXml));
     assert.equal(out.assetSummary.failed, 0);
   }
+  // 让真实编译器检查降级后的布局，也能发现误写入 drawable 的错误页。
+  resetIntegrationFixtures();
+  integrationFixtures.renderCode = {
+    ...RENDER_FIXTURE,
+    xml: RENDER_FIXTURE.xml.replace("@drawable/banner", "@drawable/unavailable"),
+    resources: { ...RENDER_FIXTURE.resources, img: { "unavailable.png": errorUrl } },
+  };
+  const fallback = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "38:1", target: "android-xml",
+  });
+  assert.equal(parse(fallback).assetSummary.failed, 1);
   fs.writeFileSync(path.join(root, "AndroidManifest.xml"), '<manifest package="com.example.render"><application/></manifest>');
   const run = (command: string, args: string[]) => execFileSync(command, args, { cwd: root });
   run(aapt2!, ["compile", "--dir", "src/main/res", "-o", "res.zip"]);
   run(aapt2!, ["link", "--manifest", "AndroidManifest.xml", "-I", androidJar!, "--java", "java", "-o", "app.apk", "res.zip"]);
   run("javac", ["java/com/example/render/R.java"]);
+});
+
+test("HTTP 200 的错误页、截断图片和格式错配均降级，不覆盖已有资源", async (t) => {
+  const root = tmpProject();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  resetIntegrationFixtures();
+  const data: Record<string, Buffer> = {
+    "banner.png": Buffer.from("<html>Image unavailable</html>"),
+    "cut.png": png.subarray(0, 35),
+    "wrong.jpg": png,
+    "empty.webp": Buffer.alloc(0),
+    "valid.png": png,
+  };
+  const img = Object.fromEntries(Object.keys(data).map(name => [name, "https://example.com/" + name]));
+  integrationFixtures.renderCode = {
+    ...RENDER_FIXTURE,
+    resources: { ...RENDER_FIXTURE.resources, img },
+    xml: RENDER_FIXTURE.xml.replace("</FrameLayout>", '<ImageView ' + SIZE + ' android:src="@drawable/valid"/></FrameLayout>'),
+  };
+  const dir = path.join(root, "src/main/res/drawable");
+  fs.writeFileSync(path.join(dir, "banner.png"), png);
+  t.mock.method(axios, "get", async (url: string) => ({
+    status: 200, data: data[path.basename(url)], headers: { "content-type": "image/png" },
+  }));
+  const result = await new GetCodeGeneratorTool().execute({
+    rootPath: root, fileId: "123", layerId: "802:1", target: "android-xml",
+  });
+  const out = parse(result);
+  assert.equal(out.assetSummary.failed, 4);
+  assert.deepEqual(out.failedAssets.map((a: any) => a.name).sort(), ["banner.png", "cut.png", "empty.webp", "wrong.jpg"]);
+  const manifest = JSON.parse(fs.readFileSync(out.files.assetManifest, "utf8"));
+  assert.equal(manifest.assets.filter((a: any) => a.status === "failed").length, 4);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "banner.png")), png);
+  assert.deepEqual(fs.readFileSync(path.join(dir, "valid.png")), png);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["banner.png", "icon_arrow.xml", "shape_ab12.xml", "valid.png"]);
+  const xml = fs.readFileSync(out.files.layoutXml, "utf8");
+  assert.match(xml, /android:src="@android:color\/transparent"/);
+  assert.match(xml, /android:src="@drawable\/valid"/);
 });

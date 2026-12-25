@@ -1,5 +1,6 @@
 import { z } from "zod";
 import fs from "fs";
+import { randomUUID } from "node:crypto";
 import path from "path";
 import axios from "axios";
 import https from "https";
@@ -51,7 +52,41 @@ function ensureDir(dir: string): void {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-async function downloadFile(url: string, destPath: string): Promise<void> {
+// CDN 可能用 200 返回错误页。按扩展名检查文件结构和结束标记，不信任响应头，也不解码像素。
+function matchesDrawable(data: Buffer, ext: string): boolean {
+  switch (ext) {
+    case ".png": {
+      if (data.length < 57 || data.toString("hex", 0, 8) !== "89504e470d0a1a0a" ||
+          data.readUInt32BE(8) !== 13 || data.toString("latin1", 12, 16) !== "IHDR" ||
+          !data.readUInt32BE(16) || !data.readUInt32BE(20)) return false;
+      let hasPixels = false;
+      for (let offset = 33; offset + 12 <= data.length;) {
+        const size = data.readUInt32BE(offset);
+        const type = data.toString("latin1", offset + 4, offset + 8);
+        offset += size + 12;
+        if (type === "IDAT" && size > 0) hasPixels = true;
+        if (type === "IEND") return hasPixels && size === 0 && offset === data.length;
+      }
+      return false;
+    }
+    case ".jpg":
+    case ".jpeg":
+      return data.length >= 32 && data.toString("hex", 0, 3) === "ffd8ff" &&
+        data.readUInt16BE(data.length - 2) === 0xffd9;
+    case ".gif":
+      return data.length >= 27 && ["GIF87a", "GIF89a"].includes(data.toString("latin1", 0, 6)) &&
+        !!data.readUInt16LE(6) && !!data.readUInt16LE(8) && data[data.length - 1] === 0x3b;
+    case ".webp":
+      return data.length >= 26 && data.toString("latin1", 0, 4) === "RIFF" &&
+        data.readUInt32LE(4) + 8 === data.length && data.toString("latin1", 8, 12) === "WEBP" &&
+        ["VP8 ", "VP8L", "VP8X"].includes(data.toString("latin1", 12, 16)) &&
+        data.readUInt32LE(16) + 20 <= data.length;
+    default:
+      return false;
+  }
+}
+
+async function fetchImage(url: string): Promise<Buffer> {
   const check = isAllowedHttpUrl(url);
   if (!check.ok) throw new Error(`Blocked unsafe URL: ${url} (${check.reason})`);
   let lastError: unknown;
@@ -64,10 +99,7 @@ async function downloadFile(url: string, destPath: string): Promise<void> {
         maxRedirects: 5,
         maxContentLength: MAX_DOWNLOAD_SIZE,
       });
-      const tmpPath = `${destPath}.tmp`;
-      await fs.promises.writeFile(tmpPath, Buffer.from(resp.data));
-      await fs.promises.rename(tmpPath, destPath);
-      return;
+      return Buffer.isBuffer(resp.data) ? resp.data : Buffer.from(resp.data ?? []);
     } catch (err: any) {
       lastError = err;
       const status = err?.response?.status;
@@ -76,6 +108,18 @@ async function downloadFile(url: string, destPath: string): Promise<void> {
     }
   }
   throw lastError;
+}
+
+async function downloadFile(url: string, destPath: string): Promise<void> {
+  const data = await fetchImage(url);
+  if (!matchesDrawable(data, path.extname(destPath))) throw new Error("Invalid or mismatched drawable image");
+  const tmpPath = `${destPath}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(tmpPath, data, { flag: "wx" });
+    await fs.promises.rename(tmpPath, destPath);
+  } finally {
+    await fs.promises.rm(tmpPath, { force: true });
+  }
 }
 
 async function runWithConcurrency<T, R>(
