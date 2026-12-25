@@ -28,6 +28,8 @@ import {
   type Poster,
 } from "../src/auth/device-flow";
 import axios from "axios";
+import { runInSession } from "../src/auth/tool-session";
+import { scheduleSection } from "../src/utils/section-queue";
 import { httpUtilInstance } from "../src/utils/api";
 import { resolveAccessToken, resolveAuthMode, resolveBaseUrl } from "../src/auth/token-source";
 import {
@@ -766,4 +768,99 @@ test("--status --online：生效凭证有效时输出「有效（来源）」并
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("分区请求按文件限流，跨文件可推进，相同请求和缓存命中不重复排队", async t => {
+  const active = new Map<string, number>();
+  const starts: string[] = [];
+  let peak = 0;
+  let sameFilePeak = 0;
+  t.mock.method(axios, "get", async (_url: string, { params }: { params: { fileId: string; sectionIndex: number } }) => {
+    const id = params.fileId;
+    starts.push(id);
+    active.set(id, (active.get(id) ?? 0) + 1);
+    peak = Math.max(peak, [...active.values()].reduce((a, b) => a + b, 0));
+    sameFilePeak = Math.max(sameFilePeak, active.get(id)!);
+    await new Promise(resolve => setImmediate(resolve));
+    active.set(id, active.get(id)! - 1);
+    return { data: { sectionIndex: params.sectionIndex } };
+  });
+  const read = (index: number) => httpUtilInstance.getDesignSections("file-a", "1:2", index);
+  const batch = Array.from({ length: 26 }, (_, i) => read(i));
+  const duplicate = read(25);
+  const other = httpUtilInstance.getDesignSections("file-b", "1:2", 0);
+  const third = httpUtilInstance.getDesignSections("file-c", "1:2", 0);
+  const results = await Promise.all(batch);
+  await Promise.all([other, third]);
+  assert.equal(await duplicate, results[25]);
+  assert.equal(await read(25), results[25]);
+  assert.deepEqual(results.map(x => x.sectionIndex), batch.map((_, i) => i));
+  assert.equal(starts.length, 28);
+  assert.equal(peak, 3);
+  assert.equal(sameFilePeak, 2);
+  assert.deepEqual(starts.slice(0, 3), ["file-a", "file-a", "file-b"]);
+});
+
+test("只对明确的分区队列满重试一次，失败释放槽位且不缓存", async t => {
+  let calls = 0;
+  const full = { response: { status: 503, data: { code: "10015", reason: "Per-user Section concurrency queue full (active=3/3)" }, headers: { "retry-after": "0" } } };
+  let error: unknown = full;
+  t.mock.method(axios, "get", async () => {
+    calls++;
+    if (error) throw error;
+    return { data: { sectionIndex: 1 } };
+  });
+  const read = () => httpUtilInstance.getDesignSections("file-failure", "1:2", 1);
+  await assert.rejects(read(), e => e === full);
+  assert.equal(calls, 2);
+  for (const failure of [
+    { response: { status: 503, data: { code: "10015", reason: "timeout breaker" } } },
+    { response: { status: 403, data: full.response.data } },
+    { response: { status: 503, data: { ...full.response.data, code: "500" } } },
+    { response: { ...full.response, headers: { "retry-after": "180" } } },
+  ]) {
+    error = failure;
+    const before = calls;
+    await assert.rejects(read(), e => e === failure);
+    assert.equal(calls, before + 1);
+  }
+  error = null;
+  assert.equal((await read()).sectionIndex, 1);
+});
+
+test("分区队列隔离会话，满队列拒绝后能继续处理新请求", async () => {
+  let unblock!: () => void;
+  const barrier = new Promise<void>(resolve => { unblock = resolve; });
+  await runInSession("first", async () => {
+    const batch = Array.from({ length: 258 }, () => scheduleSection("file", () => barrier));
+    try {
+      await assert.rejects(scheduleSection("file", async () => 0), /分批请求/);
+      await runInSession("second", async () => {
+        assert.equal(await scheduleSection("file", async () => 1), 1);
+      });
+    } finally {
+      unblock();
+      await Promise.all(batch);
+    }
+    assert.equal(await scheduleSection("file", async () => 2), 2);
+  });
+});
+
+test("分区排队和退避占用同一时间预算，只重试一次并合并重复请求", async t => {
+  const timeouts: number[] = [];
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(axios, "get", async (_url: string, { timeout }: { timeout: number }) => {
+    timeouts.push(timeout);
+    if (timeouts.length === 1) {
+      now += 5000;
+      throw { response: { status: 503, headers: { "retry-after": "0" }, data: { code: "10015", reason: "Section concurrency queue full" } } };
+    }
+    return { data: { sectionIndex: 2 } };
+  });
+  const read = () => httpUtilInstance.getDesignSections("retry", "1:3", 2);
+  const [one, two] = await Promise.all([read(), read()]);
+  assert.deepEqual(timeouts, [120000, 115000]);
+  assert.equal(one, two);
 });

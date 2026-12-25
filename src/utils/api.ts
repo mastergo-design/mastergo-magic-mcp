@@ -1,3 +1,4 @@
+import { scheduleSection } from "./section-queue";
 import { currentSessionKey, sessionKey, sessionValue } from "../auth/tool-session";
 import axios, { AxiosRequestConfig } from "axios";
 import { parseRules, parseNoRule, parseProxy, getEffectiveHeaders } from "./args";
@@ -763,11 +764,13 @@ const createHttpUtil = () => {
         if (fromPageParam) params.fromPageParam = 'true';
 
         try {
-          const response = await axios.get(`${getBaseUrl()}/mcp/design-sections`, {
-            timeout: 120000,
-            params,
-            headers: getCommonHeader(),
-          });
+          const response = await scheduleSection(fileId, timeout =>
+            axios.get(`${getBaseUrl()}/mcp/design-sections`, {
+              timeout,
+              params,
+              headers: getCommonHeader(),
+            })
+          );
           return response.data;
         } catch (err: any) {
           if (err.response?.status === 404) {
