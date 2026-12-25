@@ -215,3 +215,27 @@ test("仍在有效期内的凭证被撤销时只提示重新登录", async t => 
   assert.equal(state.refreshes, 0);
   assert.deepEqual(state.requests, ["login-1"]);
 });
+
+test("持锁进程异常退出后可恢复，多个等待进程仍互斥", async t => {
+  const home = mkdtempSync(join(tmpdir(), "magic-lock-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = join(home, "store.cjs");
+  await build({ entryPoints: ["src/auth/credential-store.ts"], outfile: store, bundle: true, platform: "node" });
+  const script = `
+    const { withCredentialLock } = require("./store.cjs");
+    const fs = require("node:fs");
+    withCredentialLock("https://example.invalid", async () => {
+      if (process.argv[1] === "crash") process.exit(23);
+      // 同时进入临界区会因重复创建哨兵文件而失败。
+      fs.writeFileSync("active", "", { flag: "wx" });
+      await new Promise(resolve => setTimeout(resolve, 120));
+      fs.unlinkSync("active");
+    }, { timeoutMs: 2000 }).catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const run = mode => promisify(execFile)(process.execPath, ["-e", script, mode], {
+    cwd: home, env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 5000,
+  });
+  await assert.rejects(run("crash"), { code: 23 });
+  await Promise.all([run("wait"), run("wait"), run("wait")]);
+  await run("again");
+});

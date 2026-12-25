@@ -10,7 +10,7 @@
  * 启动解析失败先尝试 .bak 恢复。权限 POSIX chmod 0600；Windows 下 P1 至少
  * 打印一次警告——chmod 在 Windows 上不提供同等的用户隔离保护。
  *
- * 宿主级锁：`lock-<hostHash>`，`fs.openSync('wx')` 独占创建 + 重试超时
+ * 宿主级锁：原子发布带持有者标记的非空目录 `lock-<hostHash>`，仅在进程退出后回收
  * 自实现（零依赖，不引 lockfile 库）。`--login` / `--logout` / refresh / `--status`
  * 共用同一把锁；临界区覆盖「读凭证 → 网络调用 → 写凭证」整段，网络调用必须在
  * 锁内——否则双进程同时刷新、后写覆盖前写，另一进程的新 RT 丢失。
@@ -143,7 +143,7 @@ export function deleteCredential(baseUrl: string): void {
 }
 
 /**
- * 宿主级锁（零依赖）：`openSync('wx')` 独占创建 + 轮询重试。
+ * 宿主级锁（零依赖）：同一主机的多个进程串行更新凭证。
  * @param fn 临界区——「读凭证 → 网络调用 → 写凭证」整段。
  * @throws LockTimeoutError 超时未获得锁（默认 10s）。
  */
@@ -154,6 +154,54 @@ export class LockTimeoutError extends Error {
   }
 }
 
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException)?.code ?? "";
+}
+
+// 释放和回收都只删除指定那一代的标记。即使另一进程已接管，rmdir 也删不掉非空的新锁。
+function removeOwner(lock: string, owner: string): void {
+  try {
+    fs.unlinkSync(path.join(lock, owner));
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  removeEmptyLock(lock);
+}
+
+function removeEmptyLock(lock: string): void {
+  try {
+    fs.rmdirSync(lock);
+  } catch (error) {
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(errorCode(error))) throw error;
+  }
+}
+
+function recoverAbandonedLock(lock: string): boolean {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(lock);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return true;
+    if (errorCode(error) === "ENOTDIR") return false; // 旧客户端的锁文件无法证明持有者已退出。
+    throw error;
+  }
+  if (entries.length === 0) {
+    // 持有者可能在删除标记和移除目录之间退出。
+    removeEmptyLock(lock);
+    return true;
+  }
+  const match = /^(\d+)-[a-f0-9-]{36}$/.exec(entries[0]);
+  if (entries.length !== 1 || !match || Number(match[1]) < 1) return false;
+  try {
+    process.kill(Number(match[1]), 0);
+    return false;
+  } catch (error) {
+    if (errorCode(error) !== "ESRCH") return false; // 无权限探测时不能抢占。
+  }
+  removeOwner(lock, entries[0]);
+  return true;
+}
+
 export async function withCredentialLock<T>(
   baseUrl: string,
   fn: () => Promise<T> | T,
@@ -162,31 +210,32 @@ export async function withCredentialLock<T>(
   const { lock } = filesFor(baseUrl);
   fs.mkdirSync(credDir(), { recursive: true });
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const intervalMs = 100;
   const deadline = Date.now() + timeoutMs;
-  let fd: number | null = null;
-  while (fd === null) {
-    try {
-      fd = fs.openSync(lock, "wx", 0o600);
-    } catch (err: any) {
-      if (err?.code !== "EEXIST") throw err;
-      if (Date.now() >= deadline) throw new LockTimeoutError(lock, timeoutMs);
-      await new Promise((r) => setTimeout(r, intervalMs));
+  const owner = `${process.pid}-${crypto.randomUUID()}`;
+  // 先在同一文件系统备好非空目录，再原子改名，避免创建和写入标记之间出现空锁。
+  const pending = fs.mkdtempSync(lock + ".pending-");
+  try {
+    fs.writeFileSync(path.join(pending, owner), "", { flag: "wx", mode: 0o600 });
+    for (;;) {
+      try {
+        fs.renameSync(pending, lock);
+        break;
+      } catch (error) {
+        const code = errorCode(error);
+        if (!["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM", "EACCES"].includes(code)) throw error;
+        if (["EPERM", "EACCES"].includes(code) && !fs.existsSync(lock)) throw error;
+        if (Date.now() >= deadline) throw new LockTimeoutError(lock, timeoutMs);
+        if (!recoverAbandonedLock(lock)) await new Promise(resolve => setTimeout(resolve, 100));
+      }
     }
+  } catch (error) {
+    removeOwner(pending, owner);
+    throw error;
   }
   try {
     return await fn();
   } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // already closed
-    }
-    try {
-      fs.unlinkSync(lock);
-    } catch {
-      // best-effort unlock
-    }
+    removeOwner(lock, owner);
   }
 }
 

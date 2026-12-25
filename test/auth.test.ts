@@ -187,6 +187,26 @@ test("宿主锁：串行执行 + 超时抛 LockTimeoutError", async () => {
   await withCredentialLock(BASE, () => 42, { timeoutMs: 200 });
 });
 
+test("宿主锁：旧持有者释放时不能删除已接管的新锁", async () => {
+  const lock = path.join(sandboxHome, ".config", "mastergo-mcp", `lock-${hostHash(BASE)}`);
+  await withCredentialLock(BASE, () => {
+    fs.renameSync(lock, lock + ".old");
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, "new-owner"), "");
+  });
+  assert.deepEqual(fs.readdirSync(lock), ["new-owner"]);
+});
+
+test("宿主锁：无法确认归属的旧版锁文件保留并超时", async () => {
+  const dir = path.join(sandboxHome, ".config", "mastergo-mcp");
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, `lock-${hostHash(BASE)}`);
+  fs.writeFileSync(lock, "");
+  await assert.rejects(() => withCredentialLock(BASE, () => 42, { timeoutMs: 50 }), LockTimeoutError);
+  assert.ok(fs.statSync(lock).isFile());
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(lock)]);
+});
+
 // ---- token-source：凭证来源优先级 ----
 
 test("resolveAuthMode: 默认 auto，非法值回退 auto", () => {
