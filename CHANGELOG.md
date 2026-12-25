@@ -2,6 +2,16 @@
 
 > 本文件由 GitHub Releases 自动生成，请勿手动编辑；发版后由 CI（.github/workflows/publish.yml）自动更新。
 
+## v0.3.2 (2026-12-25)
+
+## What's Changed
+* fix(cli): 限制分区请求并发并对队列满做一次退避重试 by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/157
+* fix(cli): 401 重试读盘竞态——他进程续期落盘夹缝中误报 unauthorized by @muzi131313 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/158
+
+
+**Full Changelog**: https://github.com/mastergo-design/mastergo-magic-mcp/compare/v0.3.1...v0.3.2
+
+
 ## v0.3.1 (2026-12-25)
 
 ## What's Changed
