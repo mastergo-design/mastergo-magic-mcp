@@ -416,3 +416,26 @@ test("Compose 与 iOS 交付原生资源，保留图层绑定、旧目录及独�
   assert.equal(manifests.size, 3);
   assert.deepEqual(fs.readdirSync(path.join(rootPath, "src/main/res/layout")), []);
 });
+
+test("iOS 亚像素矢量等比采样，透明和超大资源不能登记成功", async (t) => {
+  resetIntegrationFixtures();
+  const rootPath = tmpProject();
+  t.after(() => fs.rmSync(rootPath, { recursive: true, force: true }));
+  const icon = (width: string, x: number) =>
+    `<svg width="${width}" height="0.125" viewBox="0 0 0.25 0.125" xmlns="http://www.w3.org/2000/svg"><path d="M${x} 0h0.25v0.125H${x}Z" fill="#4080ff"/></svg>`;
+  integrationFixtures.renderCode = {
+    ...RENDER_FIXTURE, resources: { svg: {
+      "small.svg": icon("0.25", 0), "empty.svg": icon("0.25", 2), "huge.svg": icon("500000", 0),
+    }, assetNodes: { "small.svg": ["1:2"] }, img: {} },
+  };
+  for (const target of ["ios-uikit", "ios-swiftui"] as const) {
+    const out = parse(await new GetCodeGeneratorTool().execute({ rootPath, fileId: "1", layerId: "1:2", target }));
+    const manifest = JSON.parse(fs.readFileSync(out.files.assetManifest, "utf8"));
+    assert.equal(manifest.summary.downloaded, 1);
+    assert.equal(manifest.summary.failed, 2);
+    const item = manifest.assets.find((a: any) => a.source === "small.svg");
+    assert.deepEqual(item.nodeIds, ["1:2"]);
+    const png = fs.readFileSync(item.localPath);
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [8, 4]);
+  }
+});
