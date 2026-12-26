@@ -97,7 +97,22 @@ interface HeicFrame {
   decode(): Promise<{ data: Uint8ClampedArray }>;
 }
 
-async function toPng(data: Buffer): Promise<Buffer> {
+// 只处理出码服务内联的 SVG。libvips 会把小于半像素的边长取整为零。
+// 保留 viewBox 与布局规格，等比增加采样像素，限制极端长宽比造成的内存开销。
+function sampleSmallVector(svg: string): Buffer | undefined {
+  const head = /^<svg\s[^>]*>/.exec(svg.slice(0, 1024))?.[0];
+  if (!head || !/\sviewBox="/.test(head)) return;
+  const width = Number(/\swidth="([^"]+)"/.exec(head)?.[1]);
+  const height = Number(/\sheight="([^"]+)"/.exec(head)?.[1]);
+  const edge = Math.min(width, height);
+  if (!(edge > 0 && edge < 1)) return;
+  const scale = 4 / edge;
+  if (!(Math.max(width, height) * scale <= 4096)) throw new Error("Invalid subpixel SVG dimensions");
+  const scaled = head.replace(/(\s(?:width|height))="([^"]+)"/g, (_, key, size) => `${key}="${Number(size) * scale}"`);
+  return Buffer.from(scaled + svg.slice(head.length));
+}
+
+async function toPng(data: Buffer, checkAlpha = false): Promise<Buffer> {
   const sharp: typeof import("sharp") = loadCodec("sharp");
   const options = { limitInputPixels: MAX_PIXELS, failOn: "warning" as const };
   let png: Buffer;
@@ -116,6 +131,10 @@ async function toPng(data: Buffer): Promise<Buffer> {
     png = await sharp(data, options).rotate().png().toBuffer();
   }
   if (png.length > MAX_DOWNLOAD_SIZE || !matchesDrawable(png, ".png")) throw new Error("Invalid PNG output");
+  if (checkAlpha) {
+    const { channels } = await sharp(png, options).ensureAlpha().stats();
+    if (channels[channels.length - 1].max === 0) throw new Error("Empty subpixel SVG after rasterization");
+  }
   return png;
 }
 
@@ -256,8 +275,9 @@ export async function deliverAssets(result: RenderResult, target: string, dir: s
     const nodeIds = nodes[kind === "vector" ? source.replace(/\.xml$/, ".svg") : source] ?? [];
     const info = { name, source, kind, nodeIds, resourceName: path.parse(name).name };
     try {
-      let data = kind === "image" ? await fetchImage(content) : Buffer.from(content);
-      if (ios || source !== name) data = await toPng(data);
+      const sampled = ios && kind === "vector" ? sampleSmallVector(content) : undefined;
+      let data = kind === "image" ? await fetchImage(content) : sampled ?? Buffer.from(content);
+      if (ios || source !== name) data = await toPng(data, !!sampled);
       else if (kind === "image" && !matchesDrawable(data, path.extname(name))) throw new Error("Invalid or mismatched drawable image");
       const localPath = ios ? writeImageset(dir, name, data) : path.join(dir, name);
       if (!ios) writeGenerated(localPath, data);
