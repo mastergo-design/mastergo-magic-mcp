@@ -2,6 +2,17 @@
 
 > 本文件由 GitHub Releases 自动生成，请勿手动编辑；发版后由 CI（.github/workflows/publish.yml）自动更新。
 
+## v0.3.3 (2026-12-30)
+
+## What's Changed
+* fix(mcp): 暂时下线切图查询、下载和图层截图工具 by @zhourui01 in https://github.com/mastergo-design/mastergo-magic-mcp/pull/160
+
+## New Contributors
+* @zhourui01 made their first contribution in https://github.com/mastergo-design/mastergo-magic-mcp/pull/160
+
+**Full Changelog**: https://github.com/mastergo-design/mastergo-magic-mcp/compare/v0.3.2...v0.3.3
+
+
 ## v0.3.2 (2026-12-25)
 
 ## What's Changed
