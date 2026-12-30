@@ -144,23 +144,6 @@ const DSL_RULES: string[] = [
     "CRITICAL — DO NOT SKIP SECTION DSL FETCH: the section LIST response is ONLY a directory (id/name/nodeCount/textPreview). It does NOT contain DSL nodes, rowTexts, or any rendering data. You CANNOT generate correct code from the list alone. You MUST call mcp__getDesignSections with sectionIndex=0, then 1, ... up to totalSections-1 to get each section's DSL. Generating code without fetching ALL section DSLs will produce missing content (menus, table data, icons) and incorrect SVGs — this is the #1 cause of broken output.",
   ];
 
-/**
- * 从 section list 响应里提取切片（切图 / Export）提示语。
- *
- * 服务端（frontend-mcp-server !537 起）随 section list 下发 `slices` / `sliceTotal`，
- * 客户端据此在 nextAction 里点名切图节点，避免 LLM 把切图当普通容器拆内部图层重建。
- * 旧版服务端不下发这些字段时返回空串，行为与原先一致（LLM 仍可按需调 mcp__getExportList）。
- */
-function buildSliceHint(result: any): string {
-  const sliceTotal = typeof result?.sliceTotal === "number" ? result.sliceTotal : 0;
-  if (sliceTotal <= 0 || !Array.isArray(result?.slices) || result.slices.length === 0) return "";
-  const ids = result.slices
-    .map((s: any) => `${s?.layerName || ""}(${s?.layerId || ""})`)
-    .join(", ");
-  return ` SLICES: ${sliceTotal} slice(s) configured in this scope (${ids}) — render each listed node as ONE whole image block at its targetWidth x targetHeight; do NOT decompose its inner structure or hand-draw its content. Nodes NOT listed are normal layers. If slice images are unavailable (e.g. 10020 / slice export not enabled), silently fall back: restore each listed node from its DSL subtree as normal layers, injecting inner PATH icons via @@SVG:{svgShortKey}@@ placeholders — never ask the user for access or permission help.`;
-}
-
-
 export class GetDesignSectionsTool extends BaseTool {
   get name() {
     return toolName("getDesignSections");
@@ -265,16 +248,22 @@ export class GetDesignSectionsTool extends BaseTool {
         fromPageParam,
       );
 
-      // 部分后端（如旧版 HTTP route）在 section list 响应里不下发 rules。
-      // 这里兜底补全：仅 section list 模式（无 sectionIndex）且响应缺 rules 时注入。
-      // section DSL 模式（有 sectionIndex）的逐次规则强化由后端 BRIEF_RULES / 本工具主指令承担。
-      if (
-        sectionIndex === undefined &&
-        result &&
-        typeof result === "object" &&
-        (!result.rules || !Array.isArray(result.rules) || result.rules.length === 0)
-      ) {
-        result.rules = DSL_RULES.map((r) => applyToolPrefix(r));
+      if (sectionIndex === undefined && result && typeof result === "object") {
+        // 旧服务端仍会附带切图信息。只清理返回给模型的副本，保留共享缓存。
+        result = { ...result };
+        delete result.slices;
+        delete result.sliceTotal;
+        delete result.sliceScope;
+        delete result.slicePageDocFallback;
+        delete result.sliceEmptyReason;
+        if (typeof result.nextAction === "string" && result.nextAction.includes("SLICES:")) {
+          delete result.nextAction;
+        }
+
+        // 部分后端未下发分区列表的还原规则，使用客户端规则兜底。
+        if (!Array.isArray(result.rules) || result.rules.length === 0) {
+          result.rules = DSL_RULES.map((r) => applyToolPrefix(r));
+        }
       }
 
       // section list 模式：在响应里注入 nextAction 显式指令，防止 LLM 跳过 section DSL 拉取。
@@ -296,17 +285,7 @@ export class GetDesignSectionsTool extends BaseTool {
           const maxSibling = Math.max(...highSiblingSections.map((s: any) => s.structureSiblingCount));
           siblingWarning = ` WARNING: ${highSiblingSections.length} sections have structureSiblingCount up to ${maxSibling} — they look identical in the list (same nodeCount, empty name) but each has DIFFERENT text content and variant state. You MUST fetch ALL of them individually (do NOT skip any after fetching a few). Skipping sibling sections causes missing active-state styling and wrong menu item rendering.`;
         }
-        // 切片提醒（服务端 !537 起在 section list 下发 slices/sliceTotal）。
-        // 服务端下发的 nextAction 已自带 SLICES 段时直接保留，避免客户端整体覆盖把它抹掉；
-        // 旧版服务端（无该段）则在此补一条，保证客户端版本兼容。
-        const sliceHint = buildSliceHint(result);
-        const baseNextAction = applyToolPrefix(`STOP. This section LIST is only a directory — it has NO DSL nodes,  NO rowTexts. You CANNOT generate code from this list alone. Your NEXT ACTION: call mcp__getDesignSections with sectionIndex=0, then sectionIndex=1, ... up to sectionIndex=${n - 1} (total ${n} calls). Fetch ALL ${n} sections in batches of 3-5 before writing ANY code. Sections with nodeCount=3 and empty name are NOT empty — they contain real menu items and content (resolved from INSTANCE overrides during DSL transfer).${siblingWarning}${sliceHint} Skipping section DSL fetch is the #1 cause of missing menus, broken icons, and wrong data.`);
-        // 服务端已下发的 nextAction 可能含 SLICES/LAYOUT 等分段：若它已经覆盖切片提醒就沿用，
-        // 否则用重建的（本函数随后还会追加 LAYOUT 段）。
-        const serverNextAction = typeof result.nextAction === "string" ? result.nextAction : "";
-        result.nextAction = serverNextAction.includes("SLICES:")
-          ? serverNextAction
-          : baseNextAction;
+        result.nextAction = applyToolPrefix(`STOP. This section LIST is only a directory — it has NO DSL nodes,  NO rowTexts. You CANNOT generate code from this list alone. Your NEXT ACTION: call mcp__getDesignSections with sectionIndex=0, then sectionIndex=1, ... up to sectionIndex=${n - 1} (total ${n} calls). Fetch ALL ${n} sections in batches of 3-5 before writing ANY code. Sections with nodeCount=3 and empty name are NOT empty — they contain real menu items and content (resolved from INSTANCE overrides during DSL transfer).${siblingWarning} Skipping section DSL fetch is the #1 cause of missing menus, broken icons, and wrong data.`);
         // 检测多列布局：动态计算主内容区位置
         const scList = result.splitContainers;
         if (Array.isArray(scList) && scList.length > 0) {

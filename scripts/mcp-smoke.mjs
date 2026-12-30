@@ -155,7 +155,7 @@ try {
   // version 工具是动态命名 `version_<x_y_z>`（既有设计，唯一不带 mcp__ 前缀的），其余必须带前缀。
   const verTool = tools.find((n) => n.startsWith("version_"));
   const unprefixed = tools.filter((n) => !n.startsWith("mcp__") && n !== verTool);
-  if (tools.length >= 15 && verTool && unprefixed.length === 0) {
+  if (tools.length >= 13 && verTool && unprefixed.length === 0) {
     ok("tools/list", `${tools.length} 个工具；version 工具=${verTool}；其余均带 mcp__ 前缀`);
   } else {
     bad("tools/list", `count=${tools.length} verTool=${verTool} 异常前缀=${JSON.stringify(unprefixed)}`);

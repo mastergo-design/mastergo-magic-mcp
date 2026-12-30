@@ -20,18 +20,6 @@ export interface IntegrationFixtures {
   /** applyDesign 的返回（必须含 patchedCode） */
   applyDesign?: any;
   applyDesignSequence?: any[];
-  /** getExportList 的返回（切图元数据，GET /mcp/export-list） */
-  exportList?: any;
-  /** listExportAssets 的返回（GET /mcp/export-asset 清单）；可给多次调用设置序列 */
-  exportAssetList?: any;
-  /** renderExportAssets 的返回（POST /mcp/export-render） */
-  exportRender?: any;
-  /** 设置后 renderExportAssets 抛出该错误（模拟 10020 切图权限不足等渲染失败） */
-  exportRenderError?: any;
-  /** downloadExportAsset 的返回；设置后 downloadExportAssets 可完整跑通落盘 */
-  exportAssetDownload?: any;
-  /** renderLayers 的返回（POST /mcp/render-layers） */
-  renderLayers?: any;
   /** renderCode 的返回（POST /mcp/render-code，工单14200 Stage4） */
   renderCode?: any;
   /** getComponentStyleJson 的返回（GET /mcp/style，Stage5 LLM 路组件 spec） */
@@ -80,42 +68,6 @@ export const httpUtilInstance = {
   ) {
     integrationCalls.push({ method: "applyDesign", fileId, layerId, sourceLayerId, targetLang, codeLen: code.length });
     return integrationFixtures.applyDesignSequence?.shift() ?? integrationFixtures.applyDesign;
-  },
-
-  async getExportList(fileId: string, layerId: string) {
-    integrationCalls.push({ method: "getExportList", fileId, layerId });
-    return integrationFixtures.exportList;
-  },
-
-  async listExportAssets(fileId: string, layerId: string) {
-    integrationCalls.push({ method: "listExportAssets", fileId, layerId });
-    // 支持数组序列：第一次返回空（模拟缓存过期），第二次返回渲染后的清单。
-    const f = integrationFixtures.exportAssetList;
-    if (Array.isArray(f)) {
-      const idx = integrationCalls.filter((c) => c.method === "listExportAssets").length - 1;
-      return f[Math.min(idx, f.length - 1)];
-    }
-    return f;
-  },
-
-  async renderExportAssets(fileId: string, layerId: string, exportIds?: string[]) {
-    integrationCalls.push({ method: "renderExportAssets", fileId, layerId, exportIds });
-    if (integrationFixtures.exportRenderError) throw integrationFixtures.exportRenderError;
-    return integrationFixtures.exportRender;
-  },
-
-  async downloadExportAsset(fileId: string, layerId: string, exportId: string) {
-    integrationCalls.push({ method: "downloadExportAsset", fileId, layerId, exportId });
-    return integrationFixtures.exportAssetDownload;
-  },
-
-  async renderLayers(
-    fileId: string,
-    layerId: string,
-    options?: { layerIds?: string[]; format?: number; scale?: number },
-  ) {
-    integrationCalls.push({ method: "renderLayers", fileId, layerId, options });
-    return integrationFixtures.renderLayers;
   },
 
   async renderCode(params: { fileId: string; layerId?: string; sourceLayerId?: string; target: string }) {

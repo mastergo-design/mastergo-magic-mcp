@@ -10,7 +10,6 @@ MasterGo Magic MCP is a standalone MCP (Model Context Protocol) service designed
 
 - **Read design data**: DSL (`getDsl`), sectioned page content (`getDesignSections`), layer trees (`getPageLayers`), SVG icons (`extractSvg`), metadata (`getMeta`), design-to-code helpers (`getD2c` / `getC2d`)
 - **Restore designs to code**: section-based full-page workflow with `applyDesign` to finalize generated code (real SVG/text data) and save it to disk
-- **Slices & rendering**: `getExportList` / `downloadExportAssets` for 切图, `renderLayers` for PNG/JPG/WEBP rendering to local files
 - **Token-saving output formats**: optional `json` / `yaml` / `tree` serialization on all design-data tools
 - **OAuth login with auto-renewal**: one `--login` command, credentials stored locally and refreshed automatically (see [Authentication](#authentication-recommended-oauth-login)). Static `MG_MCP_TOKEN` credentials still work for private deployments and automation but are **not recommended for new setups** and will be **discontinued in a future release**.
 - Runs directly with npx
@@ -328,7 +327,7 @@ Alternatively, you can use environment variables instead of command line argumen
 
 ### Tool Output Format
 
-The design-data tools accept an optional `format` parameter that controls how the payload is serialized: `mcp__getDesignSections`, `mcp__getDsl`, `mcp__getPageLayers`, `mcp__getExportList`, `mcp__downloadExportAssets`, `mcp__extractSvg`, `mcp__getMeta`, and `mcp__renderLayers`. It defaults to `json`, or to the value set via `--format` / `DEFAULT_FORMAT` (see [Command Line Options](#command-line-options)).
+The design-data tools accept an optional `format` parameter that controls how the payload is serialized: `mcp__getDesignSections`, `mcp__getDsl`, `mcp__getPageLayers`, `mcp__extractSvg`, and `mcp__getMeta`. It defaults to `json`, or to the value set via `--format` / `DEFAULT_FORMAT` (see [Command Line Options](#command-line-options)).
 
 | Value | Description |
 | --- | --- |
@@ -344,9 +343,8 @@ Restore design, use tree format: https://{domain}/file/{fileId}?layer_id={layerI
 
 Notes:
 
-- `tree` only applies to node-tree payloads (objects carrying a `nodes` array — DSL, section DSL, layer trees). Non-tree payloads such as section lists, metadata, export/asset summaries, and error objects automatically fall back to JSON, so data is never mis-formatted.
+- `tree` supports DSL nodes, section lists, and SVG lists. Metadata and other unsupported payloads fall back to JSON.
 - All formats round-trip without data loss. An invalid or omitted `format` value falls back to `json`.
-- `mcp__renderLayers` uses a separate `imageFormat` parameter (`PNG`/`JPG`/`WEBP`) for the rendered image format; its `format` parameter controls output serialization only. The two are deliberately named apart to avoid ambiguity.
 - The remaining tools (`mcp__getD2c`, `mcp__getC2d`, `mcp__getComponentLink`, the workflow tools, `mcp__applyDesign`, `mcp__getVersion`) do not take a `format` parameter.
 
 ### Installing via Smithery Marketplace
@@ -828,8 +826,6 @@ Contains implementations of MCP tools:
 - `get-component-workflow.ts` / `get-flutter-workflow.ts`: Structured component development workflows (Vue/React and Flutter)
 - `extract-svg.ts`: Standalone SVG icon extraction
 - `apply-design.ts`: Finalizes generated design code — fills real SVG/text data from the design cache and writes the file to disk
-- `get-export-list.ts` / `download-export-assets.ts`: Slices (切图) — export metadata list and downloading assets to local files
-- `render-layers.ts`: Renders layers to PNG/JPG/WEBP files locally
 
 #### src/utils
 
