@@ -63,20 +63,63 @@ async function setup(t, data) {
     rmSync(home, { recursive: true, force: true });
   });
   const cli = flag => promisify(execFile)(process.execPath, [...args, flag], { env, timeout: 5000 });
-  async function start() {
+  async function connect(...flags) {
     const client = new Client({ name: "test", version: "1" });
     clients.push(client);
-    await client.connect(new StdioClientTransport({ command: process.execPath, args, env, stderr: "ignore" }));
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [...args, ...flags], env, stderr: "ignore" }));
+    return client;
+  }
+  async function start() {
+    const client = await connect();
     return async (layerId = "1:2", name = "mcp__getDsl") => {
       const result = await client.callTool({ name, arguments: { fileId: "123456789012345", layerId } });
       const body = JSON.parse(result.content[0].text);
       return result.isError ? body : body.dsl.nodes[0].name;
     };
   }
-  return { state, cli, start, url };
+  return { state, cli, start, connect, url };
 }
 
 const respond = (name, reply) => reply({ nodes: [{ name }] });
+
+test("切图和图层截图工具不再注册，旧工具名不能触发请求", async t => {
+  const { connect, state } = await setup(t, respond);
+  for (const prefix of ["mcp__", ""]) {
+    const client = prefix ? await connect() : await connect("--no-prefix");
+    const { tools } = await client.listTools();
+    assert.ok(tools.some(tool => tool.name === prefix + "extractSvg"));
+    for (const name of ["getExportList", "downloadExportAssets", "renderLayers"]) {
+      assert.ok(!tools.some(tool => tool.name.endsWith(name)), name);
+      assert.ok(!client.getInstructions().includes(name), name);
+      const result = await client.callTool({ name: prefix + name, arguments: {} });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /Tool .* not found/);
+    }
+  }
+  assert.deepEqual(state.requests, []);
+});
+
+test("服务端仍下发切图时，分区列表只引导按图层还原", async t => {
+  const { connect } = await setup(t, (_, reply) => reply({
+    sections: [{ id: "1:3", name: "图标", structureSiblingCount: 2 }],
+    totalSections: 1,
+    slices: [{ layerId: "1:3", layerName: "图标" }],
+    sliceTotal: 1,
+    sliceScope: "layer",
+    slicePageDocFallback: false,
+    nextAction: "SLICES: render each listed node as ONE whole image block",
+  }));
+  const client = await connect();
+  const result = await client.callTool({
+    name: "mcp__getDesignSections", arguments: { fileId: "123456789012345", layerId: "1:2" },
+  });
+  const body = JSON.parse(result.content[0].text);
+  assert.deepEqual(Object.keys(body).filter(key => key.startsWith("slice")), []);
+  assert.equal(body.sections[0].name, "图标");
+  assert.doesNotMatch(body.nextAction, /SLICES:/);
+  assert.match(body.nextAction, /sectionIndex=0/);
+  assert.match(body.nextAction, /structureSiblingCount/);
+});
 
 test("登录和状态显示实际权限及到期时间，注销未确认时仍可重试", async t => {
   const { state, cli } = await setup(t, respond);

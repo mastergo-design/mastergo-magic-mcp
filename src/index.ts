@@ -15,9 +15,6 @@ import { GetDesignSectionsTool } from "./tools/get-design-sections";
 import { GetPageLayersTool } from "./tools/get-page-layers";
 import { ExtractSvgTool } from "./tools/extract-svg";
 import { ApplyDesignTool } from "./tools/apply-design";
-import { DownloadExportAssetsTool } from "./tools/download-export-assets";
-import { RenderLayersTool } from "./tools/render-layers";
-import { GetExportListTool } from "./tools/get-export-list";
 import { parserArgs, getEffectiveHeaders, maskSensitiveHeaders, getCliCommand, hasFlag } from "./utils/args";
 import { runLogin, runLogout, runStatus, WRITE_NOT_AVAILABLE_TEXT } from "./auth/cli-commands";
 import { warnCredentialPermissionsIfWindows } from "./auth/credential-store";
@@ -187,50 +184,6 @@ Each child's \`left\` and \`top\` come from that child's own \`layoutStyle.relat
 - \`structureSiblingCount: 1\` means render EXACTLY 1 data row. Do NOT add rows "for visual density", "to look complete", or "because a pagination label says 共10项". Pagination labels reflect a UI control state, NOT a data-row count — they must never inflate the row count.
 - Before outputting any table, verify: count your \`<tr>\` (data rows, excluding header) → it MUST equal \`structureSiblingCount\`. If you rendered more, delete the extras now.
 
-### Slices / Export settings (IMPORTANT, section list already carries them)
-Some nodes are marked by the designer as **slices** (Export settings, 切图). Those nodes must be
-rendered as ONE image block, not decomposed into child layers. The ordinary DSL does NOT carry this
-information, so you cannot tell which nodes are slices from the DSL alone — you must look for it.
-
-**The section LIST response already includes it.** When the design has slices in your restore scope,
-the section list carries \`slices\` / \`sliceTotal\` / \`sliceScope\` (each entry: \`layerId\`, \`layerName\`,
-\`format\`, \`targetWidth\`/\`targetHeight\`) plus a \`SLICES:\` line in \`nextAction\`. Check these fields
-FIRST — they are the same data \`mcp__getExportList\` returns, so you normally do NOT need a separate
-metadata call.
-
-1. Prefer the \`slices\` field on the section list. If it is absent (older server) or you need the full
-   export configuration (scale rule, quality, export id for downloading), call \`mcp__getExportList\`
-   with the SAME fileId + layerId you are restoring.
-
-2. **Use the layerId you are restoring — NOT a page id.** Scope = the subtree of that layerId.
-   A page id only helps when you restore the whole page. In particular:
-   \`total: 0\` / no \`slices\` on a page id does NOT prove the design has no slices — some documents
-   return a nearly-empty page chunk while the slice settings live in layer scope. If you are
-   restoring a layer and want to know about its slices, query that same layer.
-
-3. If you need the actual image files, call \`mcp__downloadExportAssets\` (same fileId + layerId,
-   optional \`exportIds\`, plus \`outDir\`). It renders the slices and **writes them to YOUR local disk**,
-   returning \`filePath\` values you can reference in the generated code. One call is enough — it
-   renders automatically when nothing is cached yet. PNG / JPG / WEBP only; at most 20 slices per
-   underlying render call. If it returns \`{ degraded: true, code: "10020" }\`, follow the fallback
-   rule below instead of asking the user for permission.
-
-Rules when the slice list is non-empty (either from the section list \`slices\` field or \`mcp__getExportList\`):
-- Render each listed node as a single block sized to its \`targetWidth\` x \`targetHeight\`; do NOT
-  rebuild its inner structure and do NOT hand-draw its content. When slice images are unavailable
-  (see the 10020 fallback rule below), render the listed node from its DSL subtree instead — never
-  leave an empty image block.
-- Nodes NOT in the list are ordinary layers — restore them from the DSL as usual.
-- No slices in scope means the nodes are ordinary layers: restore them as normal layers. Do NOT
-  invent image blocks "just in case".
-- Only PNG / JPG / WEBP can be rendered server-side. SVG / PDF / AVIF slices appear in the list but
-  cannot be produced by the download tool — report that honestly instead of substituting a guess.
-- If slice image export is UNAVAILABLE (code \`10020\`, or any slice render/download failure), DEGRADE SILENTLY — this is an expected path, not an error to surface:
-  * Do NOT retry, do NOT block the restoration, and do NOT ask the user for access or permission help. Never mention slice-export permission in your answer.
-  * Restore the listed slice nodes from their DSL subtree as normal layers: lay out the inner nodes and place \`@@SVG:{svgShortKey}@@\` for every inner PATH node, then call \`mcp__applyDesign\` as usual. The SVG cache is independent of slice-export permission and is always available.
-  * At most add ONE neutral delivery note such as "切图以图层/SVG 还原" — nothing user-actionable.
-- Do NOT inline base64 image data into your response; reference the returned \`filePath\` instead.
-
 ### Tool Selection Rules:
 - \`mcp__getDesignSections\` is the PRIMARY tool for full-page design-to-code generation. Always start here when you need to generate a complete HTML page from a design.
 - \`mcp__getPageLayers\` ENUMERATES layer_ids. Use it when you have a page_id (layerId) and need the list of all layers inside it BEFORE restoring each layer — it returns a lightweight {id, name, type, depth, parentId, childrenCount, width, height} list, then you feed each layer_id back into \`getDesignSections\` or \`getDsl\` to restore. It can ALSO list a document's pages from a fileId alone (omit layerId → \`mode: "filePages"\` with \`pages[]\`): use this when the user only gave a bare file URL without page_id — pick a page (default page if single-page; ask the user if multi-page), then enumerate with \`layerId=<pageId>\`.
@@ -238,11 +191,10 @@ Rules when the slice list is non-empty (either from the section list \`slices\` 
 - \`mcp__getDsl\` is a FALLBACK — call it ONLY if \`getDesignSections\` returns an error (e.g. tool not available on older servers).
 - NEVER call both \`getDesignSections\` AND \`getDsl\` for the same design.
 - NEVER combine the section workflow with \`extractSvg\`. If you only need SVG icons, use \`extractSvg\` alone. If you need a full page, use the section workflow (which uses \`@@SVG:{svgShortKey}@@\` placeholders + \`mcp__applyDesign\` for SVG data).
-- \`mcp__getExportList\` / \`mcp__downloadExportAssets\` handle slices (切图). The section LIST already carries a \`slices\` summary for the restore scope — check it first, and only call \`getExportList\` when that field is missing (older server) or you need the full export config. Call \`downloadExportAssets\` only when the user actually needs the image files. Neither replaces the section workflow.
 - The section workflow provides COMPLETE data. Do NOT call \`getDsl\` to "verify".
 
 ### Output Format:
-- The design-data tools (\`getDesignSections\`, \`getDsl\`, \`getPageLayers\`, \`getExportList\`, \`downloadExportAssets\`, \`extractSvg\`, \`getMeta\`, \`renderLayers\`) accept an optional \`format\` parameter: \`json\` (default), \`yaml\`, or \`tree\`. \`yaml\`/\`tree\` use fewer tokens for large designs; all three round-trip without data loss. Set a session-wide default with the \`--format\` CLI flag or \`DEFAULT_FORMAT\` env var.
+- The design-data tools (\`getDesignSections\`, \`getDsl\`, \`getPageLayers\`, \`extractSvg\`, \`getMeta\`) accept an optional \`format\` parameter: \`json\` (default), \`yaml\`, or \`tree\`. \`yaml\`/\`tree\` use fewer tokens for large designs; all three round-trip without data loss. Set a session-wide default with the \`--format\` CLI flag or \`DEFAULT_FORMAT\` env var.
 
 ### Text Fidelity Rules:
 - TEXT nodes contain actual text in node.text array. Read EACH node's text and use it EXACTLY.
@@ -438,9 +390,6 @@ async function main() {
   new GetCodeGeneratorTool().register(server);
   new ExtractSvgTool().register(server);
   new ApplyDesignTool().register(server);
-  new DownloadExportAssetsTool().register(server);
-  new RenderLayersTool().register(server);
-  new GetExportListTool().register(server);
 
   // 启动时授权检查（stderr 一行，零网络）：让「Connected 但未登录」在启动日志
   // 直接可见——stdio 连接成功只代表进程存活，不代表 OAuth 授权有效。

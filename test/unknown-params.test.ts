@@ -7,7 +7,7 @@
  *
  * 修复：register 改走 server.registerTool + 完整 passthrough schema，并在 wrapper 里
  * 统一做 guardUnknownParams。本测试用真实 SDK（InMemoryTransport + Client）验证：
- *  - 全部 16 个工具可注册，tools/list 广告 passthrough（additionalProperties: true）
+ *  - 全部工具可注册，tools/list 广告 passthrough（additionalProperties: true）
  *  - 已知参数正常放行到 execute
  *  - 未知参数被阻断（isError + Unknown parameter(s) 文案），不进入 execute
  *  - _ 前缀元字段不阻断（内部约定）
@@ -29,7 +29,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { integrationCalls, integrationFixtures, resetIntegrationFixtures } from "./stubs/api-stub";
 
 import { ApplyDesignTool } from "../src/tools/apply-design";
-import { DownloadExportAssetsTool } from "../src/tools/download-export-assets";
 import { ExtractSvgTool } from "../src/tools/extract-svg";
 import { GetC2dTool } from "../src/tools/get-c2d";
 import { GetComponentLinkTool } from "../src/tools/get-component-link";
@@ -37,13 +36,11 @@ import { GetComponentWorkflowTool } from "../src/tools/get-component-workflow";
 import { GetD2cTool } from "../src/tools/get-d2c";
 import { GetDesignSectionsTool } from "../src/tools/get-design-sections";
 import { GetDslTool } from "../src/tools/get-dsl";
-import { GetExportListTool } from "../src/tools/get-export-list";
 import { GetFlutterWorkflowTool } from "../src/tools/get-flutter-workflow";
 import { GetMetaTool } from "../src/tools/get-meta";
 import { GetPageLayersTool } from "../src/tools/get-page-layers";
 import { GetVersionTool } from "../src/tools/get-version";
 import { GetCodeGeneratorTool } from "../src/tools/get-code-generator";
-import { RenderLayersTool } from "../src/tools/render-layers";
 
 import type { BaseTool } from "../src/tools/base-tool";
 
@@ -61,10 +58,7 @@ function allTools(): BaseTool[] {
     new GetFlutterWorkflowTool(),
     new ExtractSvgTool(),
     new ApplyDesignTool(),
-    new DownloadExportAssetsTool(),
-    new GetExportListTool(),
     new GetCodeGeneratorTool(),
-    new RenderLayersTool(),
   ];
 }
 

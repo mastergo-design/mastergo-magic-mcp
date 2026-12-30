@@ -51,8 +51,6 @@ const stubPlugin = {
 // 多个集成测试入口一起打包（每个 test 文件独立 bundle）。
 const integrationEntries = [
   "page-restore-integration.test.ts",
-  "export-asset-integration.test.ts",
-  "render-layers-integration.test.ts",
   "code-generator-integration.test.ts",
 ];
 
